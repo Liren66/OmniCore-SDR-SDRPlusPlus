@@ -27,11 +27,14 @@ done | sed 's#[\\]#/#g' | grep -Fi "$(cygpath -am /ucrt64/bin)/" | sort -u | whi
     cp -n "$(cygpath -u "$dll")" "$PKG/"
 done
 
-# Check nothing is left unresolved
+# Check nothing is left unresolved (Windows resolves api-ms-win-* / ext-ms-win-* API sets via the OS loader)
 missing=0
 for f in "$PKG"/*.exe "$PKG"/*.dll "$PKG"/modules/*.dll; do
-    if (cd "$PKG" && PATH="$PKG:/c/Windows/System32" /ucrt64/bin/ntldd "$f" | grep -q "not found"); then
-        echo "unresolved imports in $f:"; (cd "$PKG" && PATH="$PKG:/c/Windows/System32" /ucrt64/bin/ntldd "$f" | grep "not found"); missing=1
+    unresolved=$(cd "$PKG" && PATH="$PKG:/c/Windows/System32" /ucrt64/bin/ntldd "$f" | grep "not found" | grep -viE '^[[:space:]]*(api|ext)-ms-win-' || true)
+    if [ -n "$unresolved" ]; then
+        echo "unresolved imports in $f:"
+        printf '%s\n' "$unresolved"
+        missing=1
     fi
 done
 [ $missing -eq 0 ]
