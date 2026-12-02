@@ -35,10 +35,12 @@ endif ()
 add_library(omnicore SHARED
     ${_och}/src/capi/device.cpp ${_och}/src/capi/stream.cpp ${_och}/src/capi/rf.cpp
     ${_och}/src/capi/board.cpp ${_och}/src/capi/firmware.cpp ${_och}/src/capi/timebase.cpp ${_och}/src/capi/sync.cpp
+    ${_och}/src/capi/hop.cpp
     ${_och}/src/core/device.cpp ${_och}/src/core/control.cpp ${_och}/src/core/configuration.cpp
     ${_och}/src/core/reconfigure.cpp ${_och}/src/core/stream.cpp ${_och}/src/core/stream_io.cpp
     ${_och}/src/core/rf.cpp ${_och}/src/core/power.cpp ${_och}/src/core/board.cpp
     ${_och}/src/core/firmware.cpp ${_och}/src/core/timebase.cpp ${_och}/src/core/sync.cpp
+    ${_och}/src/core/hop.cpp
     ${_och}/src/dsp/codec.cpp ${_och}/src/protocol/frame.cpp)
 if (WIN32)
     target_sources(omnicore PRIVATE ${_och}/src/transport/win/libusbk_link.cpp)
@@ -82,7 +84,7 @@ else ()
     pkg_check_modules(OCH_LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0>=1.0.21)
     target_link_libraries(omnicore PRIVATE PkgConfig::OCH_LIBUSB)
     set_target_properties(omnicore PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES
-        VERSION 0.8.0 SOVERSION 1)
+        VERSION 0.9.1 SOVERSION 1)
     install(TARGETS omnicore LIBRARY DESTINATION lib)
     if (APPLE)
         target_link_libraries(omnicore PRIVATE "-framework IOKit" "-framework CoreFoundation")
