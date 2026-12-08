@@ -10,6 +10,8 @@
 #include <utils/optionlist.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -50,14 +52,15 @@ namespace {
 
     BufferPlan selectBufferPlan(int sampleRate, int manualSamples) {
         if (manualSamples > 0) {
-            unsigned int kbufs = (sampleRate >= 10000000 || manualSamples >= 262144) ? 8u
+            unsigned int kbufs = (manualSamples >= 2097152) ? 4u
+                               : (sampleRate >= 10000000 || manualSamples >= 262144) ? 8u
                                : (sampleRate >= 5000000 || manualSamples >= 131072) ? 6u : 4u;
             return { static_cast<size_t>(manualSamples), kbufs };
         }
         if (sampleRate < 5000000) { return { 32768, 4 }; }
         if (sampleRate < 10000000) { return { 131072, 6 }; }
         if (sampleRate < 20000000) { return { 262144, 8 }; }
-        if (sampleRate < 35000000) { return { 524288, 8 }; }
+        if (sampleRate < 26000000) { return { 524288, 8 }; }
         return { 1048576, 8 };
     }
 
@@ -410,9 +413,20 @@ private:
         iio_channel_enable(_this->rx0_i);
         iio_channel_enable(_this->rx0_q);
 
+        _this->ringSlots.assign(RING_SLOTS, std::vector<int16_t>(plan.samples * 2));
+        _this->ringSlotSamples.assign(RING_SLOTS, 0);
+        _this->ringHead = 0;
+        _this->ringTail = 0;
+        _this->ringCount = 0;
+        _this->ringStop = false;
+        _this->hostDrops = 0;
+        _this->measuredSampleRate.store(0.0, std::memory_order_relaxed);
+
         _this->rxbuf = _this->createRxBuffer(plan, &_this->activeBufSamples, &_this->activeKernelBuffers);
         if (!_this->rxbuf) {
             flog::error("Could not create RX buffer");
+            _this->ringSlots.clear();
+            _this->ringSlotSamples.clear();
             iio_channel_disable(_this->rx0_i);
             iio_channel_disable(_this->rx0_q);
             _this->rx0_i = NULL;
@@ -422,13 +436,11 @@ private:
             return;
         }
 
-        _this->ringSlots.assign(RING_SLOTS, std::vector<int16_t>(_this->activeBufSamples * 2));
-        _this->ringSlotSamples.assign(RING_SLOTS, 0);
-        _this->ringHead = 0;
-        _this->ringTail = 0;
-        _this->ringCount = 0;
-        _this->ringStop = false;
-        _this->hostDrops = 0;
+        if (_this->activeBufSamples != plan.samples) {
+            for (auto& slot : _this->ringSlots) {
+                slot.resize(_this->activeBufSamples * 2);
+            }
+        }
 
         // Start decoupled I/O and DSP conversion threads
         _this->running = true;
@@ -583,12 +595,28 @@ private:
         if (_this->gmId) { SmGui::EndDisabled(); }
 
         if (_this->running) {
-            char buf[96];
-            snprintf(buf, sizeof(buf), "Buffer: %s x %u (drops: %llu)",
-                     formatBufferLabel(_this->activeBufSamples).c_str(),
-                     _this->activeKernelBuffers,
-                     static_cast<unsigned long long>(_this->hostDrops.load(std::memory_order_relaxed)));
-            SmGui::Text(buf);
+            char buf[128];
+            double actualSr = _this->measuredSampleRate.load(std::memory_order_relaxed);
+            uint64_t drops = _this->hostDrops.load(std::memory_order_relaxed);
+            if (actualSr > 0.0) {
+                snprintf(buf, sizeof(buf), "Buffer: %s x %u | %.2f MSPS (drops: %llu)",
+                         formatBufferLabel(_this->activeBufSamples).c_str(),
+                         _this->activeKernelBuffers,
+                         actualSr / 1e6,
+                         static_cast<unsigned long long>(drops));
+            }
+            else {
+                snprintf(buf, sizeof(buf), "Buffer: %s x %u (drops: %llu)",
+                         formatBufferLabel(_this->activeBufSamples).c_str(),
+                         _this->activeKernelBuffers,
+                         static_cast<unsigned long long>(drops));
+            }
+            if (actualSr > 0.0 && actualSr < _this->samplerate * 0.99) {
+                SmGui::TextColored(ImVec4(1.0f, 0.6f, 0.0f, 1.0f), buf);
+            }
+            else {
+                SmGui::Text(buf);
+            }
         }
     }
 
@@ -602,11 +630,12 @@ private:
     }
 
     iio_buffer* createRxBuffer(const BufferPlan& plan, size_t* outSamples, unsigned int* outKernelBuffers) {
-        const unsigned int kCandidates[] = { plan.kernelBuffers, 6u, 4u };
+        const unsigned int kCandidates[] = { 8u, 6u, 4u };
         size_t s = plan.samples;
         while (s >= 32768) {
+            unsigned int maxK = (s >= 2097152) ? 4u : (s == plan.samples ? plan.kernelBuffers : 8u);
             for (unsigned int k : kCandidates) {
-                if (k > plan.kernelBuffers) { continue; }
+                if (k > maxK) { continue; }
                 iio_device_set_kernel_buffers_count(dev, k);
                 iio_buffer* buf = iio_device_create_buffer(dev, s, false);
                 if (buf) {
@@ -634,6 +663,8 @@ private:
 
     static void ioWorker(void* ctx) {
         PlutoSDRSourceModule* _this = (PlutoSDRSourceModule*)ctx;
+        auto rateWinStart = std::chrono::steady_clock::now();
+        uint64_t rateSamples = 0;
         while (_this->running) {
             ssize_t nbytes = iio_buffer_refill(_this->rxbuf);
             if (!_this->running || nbytes <= 0) { break; }
@@ -643,6 +674,15 @@ private:
 
             size_t samples = std::min(_this->activeBufSamples, static_cast<size_t>(nbytes) / (2 * sizeof(int16_t)));
             if (!samples) { continue; }
+
+            rateSamples += samples;
+            auto now = std::chrono::steady_clock::now();
+            double elapsed = std::chrono::duration<double>(now - rateWinStart).count();
+            if (elapsed >= 0.5) {
+                _this->measuredSampleRate.store(static_cast<double>(rateSamples) / elapsed, std::memory_order_relaxed);
+                rateWinStart = now;
+                rateSamples = 0;
+            }
 
             std::lock_guard<std::mutex> lck(_this->ringMtx);
             if (_this->ringCount >= RING_SLOTS) {
@@ -665,11 +705,29 @@ private:
     static void dspWorker(void* ctx) {
         PlutoSDRSourceModule* _this = (PlutoSDRSourceModule*)ctx;
         std::vector<int16_t> localBuf(_this->activeBufSamples * 2);
+        const double refillMs = (_this->activeBufSamples * 1000.0) / std::max(1, _this->samplerate);
+        size_t prebufSlots = 1;
+        if (refillMs > 12.0) {
+            const size_t chunksPerRefill = std::max<size_t>(1, (_this->activeBufSamples + MAX_SWAP_SAMPLES - 1) / MAX_SWAP_SAMPLES);
+            const size_t maxSafeSlots = std::max<size_t>(1, std::min<size_t>(RING_SLOTS / 2, 16 / chunksPerRefill));
+            const size_t desiredSlots = static_cast<size_t>(std::ceil(120.0 / refillMs));
+            prebufSlots = std::clamp<size_t>(desiredSlots, std::min<size_t>(2, maxSafeSlots), maxSafeSlots);
+        }
+        bool primed = (prebufSlots <= 1);
         while (true) {
             size_t samples = 0;
             {
                 std::unique_lock<std::mutex> lck(_this->ringMtx);
-                _this->ringCV.wait(lck, [_this] { return _this->ringCount > 0 || _this->ringStop || !_this->running; });
+                if (!primed) {
+                    _this->ringCV.wait(lck, [_this, prebufSlots] {
+                        return _this->ringCount >= prebufSlots || _this->ringStop || !_this->running;
+                    });
+                    if (_this->ringStop || !_this->running) { break; }
+                    primed = true;
+                }
+                else {
+                    _this->ringCV.wait(lck, [_this] { return _this->ringCount > 0 || _this->ringStop || !_this->running; });
+                }
                 if (_this->ringCount == 0 && (_this->ringStop || !_this->running)) { break; }
                 localBuf.swap(_this->ringSlots[_this->ringHead]);
                 samples = _this->ringSlotSamples[_this->ringHead];
@@ -713,6 +771,7 @@ private:
     size_t activeBufSamples = 0;
     unsigned int activeKernelBuffers = 0;
     std::atomic<uint64_t> hostDrops = 0;
+    std::atomic<double> measuredSampleRate = 0.0;
 
     std::string devDesc = "";
     std::string uri = "";

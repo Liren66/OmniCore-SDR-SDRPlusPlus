@@ -4,11 +4,11 @@
 
 This is an independent fork of SDR++ with a native OmniCore SDR (AD9361) source through OmniCore Host. Everything else is upstream SDR++.
 
-- [下载 Windows / Linux / macOS / Android 1.3.2](https://github.com/Liren66/OmniCore-SDR-SDRPlusPlus/releases/tag/v1.3.2-och1.0.2-r3)
+- [下载 Windows / Linux / macOS / Android 1.3.2](https://github.com/Liren66/OmniCore-SDR-SDRPlusPlus/releases/tag/v1.3.2-och1.0.2-r4)
 - [OmniCore Host 驱动库](https://github.com/Liren66/OmniCore-SDR-Host)
 - [上游 SDR++ 完整说明（英文）](readme.upstream.md)
 
-版本号与上游 SDR++ 保持一致，当前为 **1.3.2**。发行标签另标内置 OCH 版本，本次为 `v1.3.2-och1.0.2-r3`。
+版本号与上游 SDR++ 保持一致，当前为 **1.3.2**。发行标签另标内置 OCH 版本，本次为 `v1.3.2-och1.0.2-r4`。
 
 > **固件要求**：内置 OmniCore Host **1.0.2**，适配固件 [v2026.11.08](https://github.com/Liren66/OmniCore-SDR-Firmware/releases/tag/v2026.11.08)（以及 v2026.11.07 起的成帧 USB 传输固件）。v2026.11.07 之前的旧固件需要先升级，旧版程序（内置 OCH 0.5.0）则无法打开新固件。板子运行 [OmniCore SDR Linux](https://github.com/Liren66/OmniCore-SDR-Linux) 1.3.x 时固件已包含在镜像中。
 
@@ -117,7 +117,7 @@ cd android && ./gradlew -PsdrKitRoot=$PWD/../kit assembleRelease
 - `source_modules/omnicore_source`：OmniCore SDR 源模块与 OmniCore Host 子模块。
 - `source_modules/plutosdr_source`（拉取/合并上游代码时需保留）：
   - `src/main.cpp`：`deviceWhiteList` 在上游 `{"PLUTO", "ANTSDR", "LIBRESDR"}` 基础上新增 `"SDR"`、`"sdr"`、`"AD9361"`、`"AD9363"`、`"AD9364"`，以识别通用 AD9361/AD9363/AD9364 及网络 IIO 设备（说明：当 IIO 设备描述不含原厂 `),` 型号分隔和 `serial=...` 字段时，下拉框会显示为 `(ip) Unknown [unknown]`，但连接与收发功能正常）。
-  - `src/main.cpp`（高采样率吞吐优化）：将原固定 `samplerate / 200` 单线程同步接收改为**按采样率自动分档的 IIO 缓冲区与内核缓冲队列**（`Buffer Size` 默认 `Auto`：`<5 MSPS` `32K×4`、`5–10 MSPS` `131072×6`、`10–20 MSPS` `262144×8`、`20–35 MSPS` `524288×8`、`>=35 MSPS` `1048576×8`，支持界面手动覆盖 `32K`–`2M` 并带 CMA 分配自动回退），并将 `iio_buffer_refill` 网络/USB 读取与 `volk_16i_s32f_convert_32f` / `stream.swap` 拆分为 8 槽环形缓冲双线程流水线，停止时调用 `iio_buffer_cancel` 安全退出。
+  - `src/main.cpp`（高采样率吞吐与音频抗抖动优化）：将原固定 `samplerate / 200` 单线程同步接收改为**按采样率自动分档的 IIO 缓冲区与内核缓冲队列**（`Buffer Size` 默认 `Auto`：`<5 MSPS` `32K×4`、`5–10 MSPS` `131072×6`、`10–20 MSPS` `262144×8`、`20–26 MSPS` `524288×8`、`>=26 MSPS` `1048576×8`，手动 `2M` 为 `2097152×4`，支持界面覆盖 `32K`–`2M` 并带 CMA 分配自动回退）；在建 IIO 缓冲区前先预分配 8 槽环形队列，通过 `ioWorker` / `dspWorker` 双线程解耦，大缓冲模式下启动阶段先积攒约 `120–155 ms` 预缓冲余量防止饿死音频回调，界面实时显示实测接收速率（低于目标速率 99% 时高亮提示），停止时调用 `iio_buffer_cancel` 安全退出。
   - `CMakeLists.txt`：macOS（`Darwin`）分支优先通过 `pkg-config` 查找 `libiio` / `libad9361`（未找到时回退到 `/Library/Frameworks/{iio,ad9361}.framework`）；全平台发布构建均开启 `OPT_BUILD_PLUTOSDR_SOURCE=ON`（Windows / macOS / Android 内置 `libiio 0.26` + `libad9361 0.3`，Ubuntu 使用系统 `libiio 0.25` + `libad9361 0.3`）。
 - `core`：默认加入 OmniCore SDR 源，并把它设为默认信号源；旧配置自动补上；Android 识别 VID `1a86` / PID `5537`。
 - Windows：支持 MinGW / MSYS2 编译（链接 ws2_32/iphlpapi，导出 core 符号，替换已移除的 `std::wstring_convert`）；启动时切换到程序目录，程序目录不可写（安装版）时设置改存 `%APPDATA%\OmniCore-SDR-SDRPlusPlus`。
