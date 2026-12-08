@@ -26,6 +26,11 @@ ConfigManager config;
 const std::vector<const char*> deviceWhiteList = {
     "PLUTO",
     "ANTSDR",
+    "SDR",
+    "sdr",
+    "AD9361",
+    "AD9363",
+    "AD9364",
     "LIBRESDR"
 };
 

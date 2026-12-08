@@ -20,6 +20,7 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-fftw mingw-w64-ucrt-x86_64-glfw mingw-w64-ucrt-x86_64-volk
             mingw-w64-ucrt-x86_64-zstd mingw-w64-ucrt-x86_64-rtaudio mingw-w64-ucrt-x86_64-libusb
+            mingw-w64-ucrt-x86_64-libiio mingw-w64-ucrt-x86_64-libad9361-iio
             mingw-w64-ucrt-x86_64-rtl-sdr mingw-w64-ucrt-x86_64-hackrf
             mingw-w64-ucrt-x86_64-codec2 mingw-w64-ucrt-x86_64-ntldd
       - name: Fetch the pinned USB runtime
@@ -38,7 +39,7 @@ jobs:
         run: |
           set -euo pipefail
           cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DOPT_BUILD_AIRSPY_SOURCE=OFF -DOPT_BUILD_AIRSPYHF_SOURCE=OFF -DOPT_BUILD_PLUTOSDR_SOURCE=OFF \
+            -DOPT_BUILD_AIRSPY_SOURCE=OFF -DOPT_BUILD_AIRSPYHF_SOURCE=OFF -DOPT_BUILD_PLUTOSDR_SOURCE=ON \
             -DOPT_BUILD_DISCORD_PRESENCE=OFF -DOPT_BUILD_M17_DECODER=ON
           cmake --build build/win --parallel 3
           test -s build/win/libusbK.dll
@@ -74,11 +75,12 @@ jobs:
         run: |
           upstream=$(sed -n 's/^#define VERSION_STR "\(.*\)"/\1/p' core/src/version.h)
           och=$(sed -n 's/^#define OCH_VERSION "\(.*\)"/\1/p' source_modules/omnicore_source/omnicore-host/include/omnicore/och.h)
-          DEB_VERSION="$upstream+och$och" bash packaging/linux/build_deb.sh release
+          DEB_VERSION="$upstream+och$och-2" bash packaging/linux/build_deb.sh release
           dpkg-deb -x release/*.deb "$RUNNER_TEMP/pkg"
           test -s "$RUNNER_TEMP/pkg/usr/lib/libomnicore.so.$och"
           test -s "$RUNNER_TEMP/pkg/usr/lib/udev/rules.d/60-omnicore.rules"
           find "$RUNNER_TEMP/pkg" -name omnicore_source.so | grep .
+          find "$RUNNER_TEMP/pkg" -name plutosdr_source.so | grep .
       - uses: actions/upload-artifact@v4
         with:
           name: ubuntu
@@ -98,10 +100,30 @@ jobs:
       - name: Install dependencies and build
         run: |
           brew install pkgconf fftw glfw volk zstd libusb portaudio hackrf codec2
-          cmake -S . -B build/mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+          mkdir -p "$RUNNER_TEMP/iio-deps"
+          curl -fLsS --retry 3 -o "$RUNNER_TEMP/iio-deps/libiio.tar.gz" https://github.com/analogdevicesinc/libiio/archive/refs/tags/v0.26.tar.gz
+          tar -xzf "$RUNNER_TEMP/iio-deps/libiio.tar.gz" -C "$RUNNER_TEMP/iio-deps"
+          cmake -S "$RUNNER_TEMP/iio-deps/libiio-0.26" -B "$RUNNER_TEMP/iio-deps/libiio-build" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DOSX_FRAMEWORK=OFF -DOSX_PACKAGE=OFF -DENABLE_PACKAGING=OFF -DWITH_TESTS=OFF \
+            -DWITH_EXAMPLES=OFF -DWITH_DOC=OFF -DWITH_IIOD=OFF -DWITH_LOCAL_BACKEND=OFF \
+            -DWITH_SERIAL_BACKEND=OFF -DWITH_NETWORK_BACKEND=ON -DWITH_USB_BACKEND=ON -DWITH_XML_BACKEND=ON
+          cmake --build "$RUNNER_TEMP/iio-deps/libiio-build" --parallel 3
+          sudo cmake --install "$RUNNER_TEMP/iio-deps/libiio-build"
+          curl -fLsS --retry 3 -o "$RUNNER_TEMP/iio-deps/libad9361.tar.gz" https://github.com/analogdevicesinc/libad9361-iio/archive/refs/tags/v0.3.tar.gz
+          tar -xzf "$RUNNER_TEMP/iio-deps/libad9361.tar.gz" -C "$RUNNER_TEMP/iio-deps"
+          sed -i '' 's/FRAMEWORK TRUE/FRAMEWORK FALSE/' "$RUNNER_TEMP/iio-deps/libad9361-iio-0.3/CMakeLists.txt"
+          cmake -S "$RUNNER_TEMP/iio-deps/libad9361-iio-0.3" -B "$RUNNER_TEMP/iio-deps/libad9361-build" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DOSX_PACKAGE=OFF -DENABLE_PACKAGING=OFF -DWITH_DOC=OFF \
+            -DLIBIIO_INCLUDEDIR=/usr/local/include -DLIBIIO_LIBRARIES=/usr/local/lib/libiio.dylib
+          cmake --build "$RUNNER_TEMP/iio-deps/libad9361-build" --parallel 3 --target ad9361
+          sudo cmake --install "$RUNNER_TEMP/iio-deps/libad9361-build"
+          PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:${PKG_CONFIG_PATH:-}" cmake -S . -B build/mac -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DUSE_BUNDLE_DEFAULTS=ON -DOPT_BUILD_OMNICORE_SOURCE=ON -DOPT_BUILD_PORTAUDIO_SINK=ON \
             -DOPT_BUILD_AUDIO_SINK=OFF -DOPT_BUILD_AUDIO_SOURCE=OFF -DOPT_BUILD_AIRSPY_SOURCE=OFF \
-            -DOPT_BUILD_AIRSPYHF_SOURCE=OFF -DOPT_BUILD_PLUTOSDR_SOURCE=OFF -DOPT_BUILD_RTL_SDR_SOURCE=OFF \
+            -DOPT_BUILD_AIRSPYHF_SOURCE=OFF -DOPT_BUILD_PLUTOSDR_SOURCE=ON -DOPT_BUILD_RTL_SDR_SOURCE=OFF \
             -DOPT_BUILD_M17_DECODER=ON -DOPT_BUILD_DISCORD_PRESENCE=OFF
           cmake --build build/mac --parallel 3
       - name: Package and test the macOS disk image
@@ -130,6 +152,7 @@ jobs:
           from pathlib import Path
           contents = Path("SDR++.app/Contents").resolve()
           CDLL(str(contents / "Plugins/omnicore_source.dylib"))
+          CDLL(str(contents / "Plugins/plutosdr_source.dylib"))
           och = CDLL(str(contents / "Frameworks/libomnicore.1.dylib"))
           och.och_version.restype = c_char_p
           assert och.och_version() == b"1.0.2"
@@ -169,6 +192,9 @@ jobs:
           curl -fLsSO --retry 3 https://www.fftw.org/fftw-3.3.10.tar.gz
           curl -fLsSO --retry 3 https://github.com/gnuradio/volk/releases/download/v3.1.2/volk-3.1.2.tar.gz
           curl -fLsSO --retry 3 https://github.com/libusb/libusb/releases/download/v1.0.27/libusb-1.0.27.tar.bz2
+          curl -fLsS --retry 3 -o libxml2-2.13.5.tar.gz https://github.com/GNOME/libxml2/archive/refs/tags/v2.13.5.tar.gz
+          curl -fLsS --retry 3 -o libiio-0.26.tar.gz https://github.com/analogdevicesinc/libiio/archive/refs/tags/v0.26.tar.gz
+          curl -fLsS --retry 3 -o libad9361-iio-0.3.tar.gz https://github.com/analogdevicesinc/libad9361-iio/archive/refs/tags/v0.3.tar.gz
           cd ..
           PATH="/usr/bin:$PATH" ANDROID_NDK="$ANDROID_HOME/ndk/27.2.12479018" CMAKE="$ANDROID_HOME/cmake/3.31.5/bin/cmake" \
             bash android/tools/build_deps.sh archives kit
@@ -179,6 +205,10 @@ jobs:
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           unzip -Z1 "$apk" | grep -Fx lib/arm64-v8a/libomnicore.so
           unzip -Z1 "$apk" | grep -Fx lib/arm64-v8a/omnicore_source.so
+          unzip -Z1 "$apk" | grep -Fx lib/arm64-v8a/libxml2.so
+          unzip -Z1 "$apk" | grep -Fx lib/arm64-v8a/libiio.so
+          unzip -Z1 "$apk" | grep -Fx lib/arm64-v8a/libad9361.so
+          unzip -Z1 "$apk" | grep -Fx lib/arm64-v8a/plutosdr_source.so
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
       - uses: actions/upload-artifact@v4
         with:

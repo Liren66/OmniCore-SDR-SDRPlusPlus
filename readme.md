@@ -4,11 +4,11 @@
 
 This is an independent fork of SDR++ with a native OmniCore SDR (AD9361) source through OmniCore Host. Everything else is upstream SDR++.
 
-- [下载 Windows / Linux / macOS / Android 1.3.2](https://github.com/Liren66/OmniCore-SDR-SDRPlusPlus/releases/tag/v1.3.2-och1.0.2)
+- [下载 Windows / Linux / macOS / Android 1.3.2](https://github.com/Liren66/OmniCore-SDR-SDRPlusPlus/releases/tag/v1.3.2-och1.0.2-r2)
 - [OmniCore Host 驱动库](https://github.com/Liren66/OmniCore-SDR-Host)
 - [上游 SDR++ 完整说明（英文）](readme.upstream.md)
 
-版本号与上游 SDR++ 保持一致，当前为 **1.3.2**。发行标签另标内置 OCH 版本，本次为 `v1.3.2-och1.0.2`。
+版本号与上游 SDR++ 保持一致，当前为 **1.3.2**。发行标签另标内置 OCH 版本，本次为 `v1.3.2-och1.0.2-r2`。
 
 > **固件要求**：内置 OmniCore Host **1.0.2**，适配固件 [v2026.11.08](https://github.com/Liren66/OmniCore-SDR-Firmware/releases/tag/v2026.11.08)（以及 v2026.11.07 起的成帧 USB 传输固件）。v2026.11.07 之前的旧固件需要先升级，旧版程序（内置 OCH 0.5.0）则无法打开新固件。板子运行 [OmniCore SDR Linux](https://github.com/Liren66/OmniCore-SDR-Linux) 1.3.x 时固件已包含在镜像中。
 
@@ -47,7 +47,7 @@ SDR++ 只做接收，本分支不提供 TX。发射端在每次配置时均设�
 
 两种版本都包含 `omnicore.dll`、`libusbK.dll` 和全部运行库。同一时刻只能有一个程序打开设备；使用前请关闭 `och`、OnAir 等其他占用设备的程序。
 
-Windows 版用 MSYS2 UCRT64 (GCC) 编译。包内带 RTL-SDR、HackRF 及网络类源（rtl_tcp、SpyServer、SDR++ Server 等）；Airspy、PlutoSDR、SoapySDR 等需要额外驱动库的模块未打包。
+Windows 版用 MSYS2 UCRT64 (GCC) 编译。包内带 RTL-SDR、HackRF、PlutoSDR（含 `AD9361`/`AD9363`/`AD9364`/`SDR` 扩展 IIO 白名单，内置 `libiio 0.26` 与 `libad9361`）及网络类源（rtl_tcp、SpyServer、SDR++ Server 等）；Airspy、SoapySDR 等模块未打包。
 
 ## Linux 使用（Ubuntu 24.04）
 
@@ -65,7 +65,7 @@ sudo apt install ./OmniCore-SDR-SDRPlusPlus-1.3.2-ubuntu-noble-amd64.deb
 2. 用 OTG 线连接 OmniCore SDR。系统询问时选择用 **OmniCore SDR++** 打开，并允许 USB 访问。应用运行时插入设备也会弹出授权。
 3. 在 Source 中选择 OmniCore SDR 并开始接收。建议从 4 MSPS 开始；持续吞吐取决于手机 USB 接口和供电，需要时使用带电源的 USB 集线器。
 
-Android 版包含 OmniCore SDR 源和网络类源（rtl_tcp、SpyServer、SDR++ Server、RFspace、Hermes），不含其他 USB 设备模块。OmniCore Host 在构建时打补丁，以接收 Android 授予的 USB 文件描述符，补丁见 `source_modules/omnicore_source/android/`。
+Android 版包含 OmniCore SDR 源、PlutoSDR（扩展 AD9361/IIO 白名单，内置 `libiio 0.26` 与 `libad9361`）源和网络类源（rtl_tcp、SpyServer、SDR++ Server、RFspace、Hermes），不含其他 USB 设备模块。OmniCore Host 在构建时打补丁，以接收 Android 授予的 USB 文件描述符，补丁见 `source_modules/omnicore_source/android/`。
 
 ## 从源码构建
 
@@ -78,9 +78,9 @@ git clone --recursive https://github.com/Liren66/OmniCore-SDR-SDRPlusPlus.git
 ### Windows（MSYS2 UCRT64）
 
 ```bash
-pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,fftw,glfw,volk,zstd,rtaudio,libusb,rtl-sdr,hackrf,codec2,ntldd} zip
+pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,fftw,glfw,volk,zstd,rtaudio,libusb,libiio,libad9361-iio,rtl-sdr,hackrf,codec2,ntldd} zip
 cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DOPT_BUILD_AIRSPY_SOURCE=OFF -DOPT_BUILD_AIRSPYHF_SOURCE=OFF -DOPT_BUILD_PLUTOSDR_SOURCE=OFF \
+  -DOPT_BUILD_AIRSPY_SOURCE=OFF -DOPT_BUILD_AIRSPYHF_SOURCE=OFF -DOPT_BUILD_PLUTOSDR_SOURCE=ON \
   -DOPT_BUILD_DISCORD_PRESENCE=OFF -DOPT_BUILD_M17_DECODER=ON \
   -DOMNICORE_LIBUSBK_DLL=<libusbK-3.1.0.0 amd64 libusbK.dll>
 cmake --build build/win

@@ -28,7 +28,7 @@ android {
         applicationId 'io.github.liren66.omnicore.sdrpp'
         minSdk 28
         targetSdk 28
-        versionCode = (vParts[0] * 10000 + vParts[1] * 100 + vParts[2]) * 100 + 5
+        versionCode = (vParts[0] * 10000 + vParts[1] * 100 + vParts[2]) * 100 + 6
         versionName sdrppVersion
 
         ndk {
@@ -41,7 +41,7 @@ android {
                         "-DOPT_BACKEND_GLFW=OFF", "-DOPT_BACKEND_ANDROID=ON",
                         "-DOPT_BUILD_OMNICORE_SOURCE=ON",
                         "-DOPT_BUILD_AIRSPY_SOURCE=OFF", "-DOPT_BUILD_AIRSPYHF_SOURCE=OFF", "-DOPT_BUILD_HACKRF_SOURCE=OFF",
-                        "-DOPT_BUILD_HYDRASDR_SOURCE=OFF", "-DOPT_BUILD_PLUTOSDR_SOURCE=OFF", "-DOPT_BUILD_RTL_SDR_SOURCE=OFF",
+                        "-DOPT_BUILD_HYDRASDR_SOURCE=OFF", "-DOPT_BUILD_PLUTOSDR_SOURCE=ON", "-DOPT_BUILD_RTL_SDR_SOURCE=OFF",
                         "-DOPT_BUILD_SOAPY_SOURCE=OFF", "-DOPT_BUILD_AUDIO_SOURCE=OFF", "-DOPT_BUILD_FILE_SOURCE=OFF",
                         "-DOPT_BUILD_AUDIO_SINK=OFF", "-DOPT_BUILD_ANDROID_AUDIO_SINK=ON",
                         "-DOPT_BUILD_M17_DECODER=OFF", "-DOPT_BUILD_DISCORD_PRESENCE=OFF",

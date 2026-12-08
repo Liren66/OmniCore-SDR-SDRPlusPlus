@@ -48,7 +48,7 @@ OmniCore-SDR-SDRPlusPlus $VERSION - an independent fork of SDR++ (https://github
 with the OmniCore SDR source. Source: https://github.com/Liren66/OmniCore-SDR-SDRPlusPlus (see the release tag for this build).
 SDR++ is GPL-3.0 (LICENSE.txt). OmniCore Host (omnicore.dll) is GPL-3.0-or-later (LICENSE-OmniCore-Host.txt),
 source https://github.com/Liren66/OmniCore-SDR-Host. libusbK.dll is from https://github.com/mcuee/libusbk (V3.1.0.0).
-Runtime DLLs are from MSYS2 UCRT64 packages (FFTW, VOLK, GLFW, zstd, RtAudio, librtlsdr, libhackrf, libusb, GCC runtime);
+Runtime DLLs are from MSYS2 UCRT64 packages (FFTW, VOLK, GLFW, zstd, RtAudio, librtlsdr, libhackrf, libusb, libiio, libad9361, GCC runtime);
 their sources are available from https://packages.msys2.org.
 NOTE
 (cd "$OUT" && zip -qr9 "$NAME.zip" "$NAME")
