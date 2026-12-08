@@ -58,6 +58,7 @@ cp "$L/libusb.h" "$PREFIX/include/"
 # libxml2 (required by libiio XML/USB/network backends; normalize SONAME before building libiio)
 mkdir -p "$WORK/libxml2-src"
 tar -xzf "$ARCHIVES/libxml2-2.13.5.tar.gz" --strip-components=1 -C "$WORK/libxml2-src"
+sed -i '/--version-script=/d' "$WORK/libxml2-src/CMakeLists.txt"
 "$CMAKE" -S "$WORK/libxml2-src" -B "$WORK/libxml2-build" "${TOOLCHAIN[@]}" \
     -DBUILD_SHARED_LIBS=ON -DLIBXML2_WITH_ICONV=OFF -DLIBXML2_WITH_ICU=OFF -DLIBXML2_WITH_LZMA=OFF \
     -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_ZLIB=OFF -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PROGRAMS=OFF \
