@@ -9,7 +9,12 @@
 #include <ad9361.h>
 #include <utils/optionlist.h>
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstring>
+#include <mutex>
 #include <regex>
+#include <vector>
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -34,6 +39,39 @@ const std::vector<const char*> deviceWhiteList = {
     "LIBRESDR"
 };
 
+namespace {
+    constexpr size_t RING_SLOTS = 8;
+    constexpr size_t MAX_SWAP_SAMPLES = 262144;
+
+    struct BufferPlan {
+        size_t samples;
+        unsigned int kernelBuffers;
+    };
+
+    BufferPlan selectBufferPlan(int sampleRate, int manualSamples) {
+        if (manualSamples > 0) {
+            unsigned int kbufs = (sampleRate >= 10000000 || manualSamples >= 262144) ? 8u
+                               : (sampleRate >= 5000000 || manualSamples >= 131072) ? 6u : 4u;
+            return { static_cast<size_t>(manualSamples), kbufs };
+        }
+        if (sampleRate < 5000000) { return { 32768, 4 }; }
+        if (sampleRate < 10000000) { return { 131072, 6 }; }
+        if (sampleRate < 20000000) { return { 262144, 8 }; }
+        if (sampleRate < 35000000) { return { 524288, 8 }; }
+        return { 1048576, 8 };
+    }
+
+    std::string formatBufferLabel(size_t samples) {
+        if (samples >= 1048576 && (samples % 1048576) == 0) {
+            return std::to_string(samples / 1048576) + "M";
+        }
+        if (samples >= 1024 && (samples % 1024) == 0) {
+            return std::to_string(samples / 1024) + "K";
+        }
+        return std::to_string(samples);
+    }
+}
+
 class PlutoSDRSourceModule : public ModuleManager::Instance {
 public:
     PlutoSDRSourceModule(std::string name) {
@@ -56,6 +94,16 @@ public:
         gainModes.define("fast_attack", "Fast Attack", "fast_attack");
         gainModes.define("slow_attack", "Slow Attack", "slow_attack");
         gainModes.define("hybrid", "Hybrid", "hybrid");
+
+        // Define RX buffer size overrides (0 = sample-rate tiered Auto)
+        bufferSizes.define(0, "Auto", 0);
+        bufferSizes.define(32768, "32K", 32768);
+        bufferSizes.define(65536, "64K", 65536);
+        bufferSizes.define(131072, "128K", 131072);
+        bufferSizes.define(262144, "256K", 262144);
+        bufferSizes.define(524288, "512K", 524288);
+        bufferSizes.define(1048576, "1M", 1048576);
+        bufferSizes.define(2097152, "2M", 2097152);
 
         // Enumerate devices
         refresh();
@@ -226,6 +274,7 @@ private:
         // Load defaults
         samplerate = 4000000;
         bandwidth = 0;
+        bufferSize = 0;
         gmId = 0;
         gain = -1.0f;
 
@@ -236,6 +285,9 @@ private:
         }
         if (config.conf["devices"][devDesc].contains("bandwidth")) {
             bandwidth = config.conf["devices"][devDesc]["bandwidth"];
+        }
+        if (config.conf["devices"][devDesc].contains("bufferSize")) {
+            bufferSize = config.conf["devices"][devDesc]["bufferSize"];
         }
         if (config.conf["devices"][devDesc].contains("gainMode")) {
             // Select given gain mode or default if invalid
@@ -269,6 +321,15 @@ private:
         else {
             bwId = 0;
             bandwidth = bandwidths.value(bwId);
+        }
+
+        // Update buffer size ID
+        if (bufferSizes.keyExists(bufferSize)) {
+            bsId = bufferSizes.keyId(bufferSize);
+        }
+        else {
+            bsId = 0;
+            bufferSize = 0;
         }
     }
 
@@ -331,27 +392,92 @@ private:
         // Configure the ADC filters
         ad9361_set_bb_rate(_this->phy, round(_this->samplerate));
 
-        // Start worker thread
+        BufferPlan plan = selectBufferPlan(_this->samplerate, _this->bufferSize);
+        unsigned int timeoutMs = std::max<unsigned int>(5000u,
+            static_cast<unsigned int>((plan.samples * 3000.0) / std::max(1, _this->samplerate) + 2000.0));
+        iio_context_set_timeout(_this->ctx, timeoutMs);
+
+        // Acquire and enable RX channels before creating the buffer
+        _this->rx0_i = iio_device_find_channel(_this->dev, "voltage0", 0);
+        _this->rx0_q = iio_device_find_channel(_this->dev, "voltage1", 0);
+        if (!_this->rx0_i || !_this->rx0_q) {
+            flog::error("Failed to acquire RX channels");
+            iio_context_destroy(_this->ctx);
+            _this->ctx = NULL;
+            return;
+        }
+        iio_channel_enable(_this->rx0_i);
+        iio_channel_enable(_this->rx0_q);
+
+        _this->rxbuf = _this->createRxBuffer(plan, &_this->activeBufSamples, &_this->activeKernelBuffers);
+        if (!_this->rxbuf) {
+            flog::error("Could not create RX buffer");
+            iio_channel_disable(_this->rx0_i);
+            iio_channel_disable(_this->rx0_q);
+            _this->rx0_i = NULL;
+            _this->rx0_q = NULL;
+            iio_context_destroy(_this->ctx);
+            _this->ctx = NULL;
+            return;
+        }
+
+        _this->ringSlots.assign(RING_SLOTS, std::vector<int16_t>(_this->activeBufSamples * 2));
+        _this->ringSlotSamples.assign(RING_SLOTS, 0);
+        _this->ringHead = 0;
+        _this->ringTail = 0;
+        _this->ringCount = 0;
+        _this->ringStop = false;
+        _this->hostDrops = 0;
+
+        // Start decoupled I/O and DSP conversion threads
         _this->running = true;
-        _this->workerThread = std::thread(worker, _this);
-        flog::info("PlutoSDRSourceModule '{0}': Start!", _this->name);
+        _this->ioThread = std::thread(ioWorker, _this);
+        _this->dspThread = std::thread(dspWorker, _this);
+        flog::info("PlutoSDRSourceModule '{0}': Start (buffer {1} samples x {2} kernel buffers)!",
+                   _this->name, _this->activeBufSamples, _this->activeKernelBuffers);
     }
 
     static void stop(void* ctx) {
         PlutoSDRSourceModule* _this = (PlutoSDRSourceModule*)ctx;
         if (!_this->running) { return; }
 
-        // Stop worker thread
+        // Cancel blocking refill, wake DSP worker, and stop downstream stream
         _this->running = false;
+        if (_this->rxbuf != NULL) {
+            iio_buffer_cancel(_this->rxbuf);
+        }
+        {
+            std::lock_guard<std::mutex> lck(_this->ringMtx);
+            _this->ringStop = true;
+        }
+        _this->ringCV.notify_all();
         _this->stream.stopWriter();
-        _this->workerThread.join();
+        if (_this->ioThread.joinable()) { _this->ioThread.join(); }
+        if (_this->dspThread.joinable()) { _this->dspThread.join(); }
         _this->stream.clearWriteStop();
 
-        // Close device
+        if (_this->rxbuf != NULL) {
+            iio_buffer_destroy(_this->rxbuf);
+            _this->rxbuf = NULL;
+        }
+        if (_this->rx0_i != NULL) {
+            iio_channel_disable(_this->rx0_i);
+            _this->rx0_i = NULL;
+        }
+        if (_this->rx0_q != NULL) {
+            iio_channel_disable(_this->rx0_q);
+            _this->rx0_q = NULL;
+        }
         if (_this->ctx != NULL) {
             iio_context_destroy(_this->ctx);
             _this->ctx = NULL;
         }
+        _this->phy = NULL;
+        _this->dev = NULL;
+        _this->rxLO = NULL;
+        _this->rxChan = NULL;
+        _this->ringSlots.clear();
+        _this->ringSlotSamples.clear();
 
         flog::info("PlutoSDRSourceModule '{0}': Stop!", _this->name);
     }
@@ -399,6 +525,17 @@ private:
             _this->select(_this->devDesc);
             core::setInputSampleRate(_this->samplerate);
         }
+
+        SmGui::LeftLabel("Buffer Size");
+        SmGui::FillWidth();
+        if (SmGui::Combo(CONCAT("##_pluto_buf_", _this->name), &_this->bsId, _this->bufferSizes.txt)) {
+            _this->bufferSize = _this->bufferSizes.value(_this->bsId);
+            if (!_this->devDesc.empty()) {
+                config.acquire();
+                config.conf["devices"][_this->devDesc]["bufferSize"] = _this->bufferSize;
+                config.release(true);
+            }
+        }
         if (_this->running) { SmGui::EndDisabled(); }
 
         SmGui::LeftLabel("Bandwidth");
@@ -443,6 +580,15 @@ private:
             }
         }
         if (_this->gmId) { SmGui::EndDisabled(); }
+
+        if (_this->running) {
+            char buf[96];
+            snprintf(buf, sizeof(buf), "Buffer: %s x %u (drops: %llu)",
+                     formatBufferLabel(_this->activeBufSamples).c_str(),
+                     _this->activeKernelBuffers,
+                     static_cast<unsigned long long>(_this->hostDrops.load(std::memory_order_relaxed)));
+            SmGui::Text(buf);
+        }
     }
 
     void setBandwidth(int bw) {
@@ -454,64 +600,116 @@ private:
         }
     }
 
-    static void worker(void* ctx) {
+    iio_buffer* createRxBuffer(const BufferPlan& plan, size_t* outSamples, unsigned int* outKernelBuffers) {
+        const unsigned int kCandidates[] = { plan.kernelBuffers, 6u, 4u };
+        size_t s = plan.samples;
+        while (s >= 32768) {
+            for (unsigned int k : kCandidates) {
+                if (k > plan.kernelBuffers) { continue; }
+                iio_device_set_kernel_buffers_count(dev, k);
+                iio_buffer* buf = iio_device_create_buffer(dev, s, false);
+                if (buf) {
+                    if (s != plan.samples || k != plan.kernelBuffers) {
+                        flog::warn("PlutoSDR: negotiated RX buffer {} x {} (requested {} x {})", s, k, plan.samples, plan.kernelBuffers);
+                    }
+                    *outSamples = s;
+                    *outKernelBuffers = k;
+                    return buf;
+                }
+            }
+            s /= 2;
+        }
+        size_t legacy = std::max<size_t>(4096, static_cast<size_t>(samplerate / 200.0f));
+        iio_device_set_kernel_buffers_count(dev, 4);
+        iio_buffer* buf = iio_device_create_buffer(dev, legacy, false);
+        if (buf) {
+            *outSamples = legacy;
+            *outKernelBuffers = 4;
+        }
+        return buf;
+    }
+
+    static void ioWorker(void* ctx) {
         PlutoSDRSourceModule* _this = (PlutoSDRSourceModule*)ctx;
-        int blockSize = _this->samplerate / 200.0f;
+        while (_this->running) {
+            ssize_t nbytes = iio_buffer_refill(_this->rxbuf);
+            if (!_this->running || nbytes <= 0) { break; }
 
-        // Acquire channels
-        iio_channel* rx0_i = iio_device_find_channel(_this->dev, "voltage0", 0);
-        iio_channel* rx0_q = iio_device_find_channel(_this->dev, "voltage1", 0);
-        if (!rx0_i || !rx0_q) {
-            flog::error("Failed to acquire RX channels");
-            return;
-        }
-
-        // Start streaming
-        iio_channel_enable(rx0_i);
-        iio_channel_enable(rx0_q);
-
-        // Allocate buffer
-        iio_buffer* rxbuf = iio_device_create_buffer(_this->dev, blockSize, false);
-        if (!rxbuf) {
-            flog::error("Could not create RX buffer");
-            return;
-        }
-
-        // Receive loop
-        while (true) {
-            // Read samples
-            iio_buffer_refill(rxbuf);
-
-            // Get buffer pointer
-            int16_t* buf = (int16_t*)iio_buffer_first(rxbuf, rx0_i);
+            const int16_t* buf = static_cast<const int16_t*>(iio_buffer_first(_this->rxbuf, _this->rx0_i));
             if (!buf) { break; }
 
-            // Convert samples to CF32
-            volk_16i_s32f_convert_32f((float*)_this->stream.writeBuf, buf, 32768.0f, blockSize * 2);
+            size_t samples = std::min(_this->activeBufSamples, static_cast<size_t>(nbytes) / (2 * sizeof(int16_t)));
+            if (!samples) { continue; }
 
-            // Send out the samples
-            if (!_this->stream.swap(blockSize)) { break; };
+            std::lock_guard<std::mutex> lck(_this->ringMtx);
+            if (_this->ringCount >= RING_SLOTS) {
+                _this->hostDrops.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            std::memcpy(_this->ringSlots[_this->ringTail].data(), buf, samples * 2 * sizeof(int16_t));
+            _this->ringSlotSamples[_this->ringTail] = samples;
+            _this->ringTail = (_this->ringTail + 1) % RING_SLOTS;
+            ++_this->ringCount;
+            _this->ringCV.notify_one();
         }
+        {
+            std::lock_guard<std::mutex> lck(_this->ringMtx);
+            _this->ringStop = true;
+        }
+        _this->ringCV.notify_all();
+    }
 
-        // Stop streaming
-        iio_channel_disable(rx0_i);
-        iio_channel_disable(rx0_q);
-
-        // Free buffer
-        iio_buffer_destroy(rxbuf);
+    static void dspWorker(void* ctx) {
+        PlutoSDRSourceModule* _this = (PlutoSDRSourceModule*)ctx;
+        std::vector<int16_t> localBuf(_this->activeBufSamples * 2);
+        while (true) {
+            size_t samples = 0;
+            {
+                std::unique_lock<std::mutex> lck(_this->ringMtx);
+                _this->ringCV.wait(lck, [_this] { return _this->ringCount > 0 || _this->ringStop || !_this->running; });
+                if (_this->ringCount == 0 && (_this->ringStop || !_this->running)) { break; }
+                localBuf.swap(_this->ringSlots[_this->ringHead]);
+                samples = _this->ringSlotSamples[_this->ringHead];
+                _this->ringHead = (_this->ringHead + 1) % RING_SLOTS;
+                --_this->ringCount;
+            }
+            size_t offset = 0;
+            while (offset < samples && _this->running) {
+                int chunk = static_cast<int>(std::min<size_t>(samples - offset, MAX_SWAP_SAMPLES));
+                volk_16i_s32f_convert_32f((float*)_this->stream.writeBuf, localBuf.data() + offset * 2, 32768.0f, chunk * 2);
+                if (!_this->stream.swap(chunk)) { return; }
+                offset += chunk;
+            }
+        }
     }
 
     std::string name;
     bool enabled = true;
     dsp::stream<dsp::complex_t> stream;
     SourceManager::SourceHandler handler;
-    std::thread workerThread;
+    std::thread ioThread;
+    std::thread dspThread;
     iio_context* ctx = NULL;
     iio_device* phy = NULL;
     iio_device* dev = NULL;
     iio_channel* rxLO = NULL;
     iio_channel* rxChan = NULL;
-    bool running = false;
+    iio_channel* rx0_i = NULL;
+    iio_channel* rx0_q = NULL;
+    iio_buffer* rxbuf = NULL;
+    std::atomic<bool> running = false;
+
+    std::mutex ringMtx;
+    std::condition_variable ringCV;
+    std::vector<std::vector<int16_t>> ringSlots;
+    std::vector<size_t> ringSlotSamples;
+    size_t ringHead = 0;
+    size_t ringTail = 0;
+    size_t ringCount = 0;
+    bool ringStop = false;
+    size_t activeBufSamples = 0;
+    unsigned int activeKernelBuffers = 0;
+    std::atomic<uint64_t> hostDrops = 0;
 
     std::string devDesc = "";
     std::string uri = "";
@@ -519,16 +717,19 @@ private:
     double freq;
     int samplerate = 4000000;
     int bandwidth = 0;
+    int bufferSize = 0;
     float gain = -1;
 
     int devId = 0;
     int srId = 0;
     int bwId = 0;
+    int bsId = 0;
     int gmId = 0;
 
     OptionList<std::string, std::string> devices;
     OptionList<int, double> samplerates;
     OptionList<int, double> bandwidths;
+    OptionList<int, int> bufferSizes;
     OptionList<std::string, std::string> gainModes;
 };
 

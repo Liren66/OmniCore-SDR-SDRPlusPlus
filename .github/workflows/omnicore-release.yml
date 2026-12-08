@@ -75,7 +75,7 @@ jobs:
         run: |
           upstream=$(sed -n 's/^#define VERSION_STR "\(.*\)"/\1/p' core/src/version.h)
           och=$(sed -n 's/^#define OCH_VERSION "\(.*\)"/\1/p' source_modules/omnicore_source/omnicore-host/include/omnicore/och.h)
-          DEB_VERSION="$upstream+och$och-2" bash packaging/linux/build_deb.sh release
+          DEB_VERSION="$upstream+och$och-3" bash packaging/linux/build_deb.sh release
           dpkg-deb -x release/*.deb "$RUNNER_TEMP/pkg"
           test -s "$RUNNER_TEMP/pkg/usr/lib/libomnicore.so.$och"
           test -s "$RUNNER_TEMP/pkg/usr/lib/udev/rules.d/60-omnicore.rules"
