@@ -298,6 +298,7 @@ int sdrpp_main(int argc, char* argv[]) {
     core::configManager.conf["modules"] = json::array();
 
     core::configManager.conf["modules"][modCount++] = "omnicore_source.so";
+    core::configManager.conf["modules"][modCount++] = "plutosdr_source.so";
     core::configManager.conf["modules"][modCount++] = "hermes_source.so";
     core::configManager.conf["modules"][modCount++] = "rfspace_source.so";
     core::configManager.conf["modules"][modCount++] = "rtl_tcp_source.so";

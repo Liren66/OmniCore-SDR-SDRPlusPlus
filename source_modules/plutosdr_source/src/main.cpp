@@ -263,6 +263,7 @@ private:
         // If the device is not available, select the first one
         if (!devices.keyExists(desc)) {
             select(devices.key(0));
+            return;
         }
 
         // Update URI
@@ -434,7 +435,7 @@ private:
         _this->ioThread = std::thread(ioWorker, _this);
         _this->dspThread = std::thread(dspWorker, _this);
         flog::info("PlutoSDRSourceModule '{0}': Start (buffer {1} samples x {2} kernel buffers)!",
-                   _this->name, _this->activeBufSamples, _this->activeKernelBuffers);
+                   _this->name, static_cast<uint64_t>(_this->activeBufSamples), static_cast<uint32_t>(_this->activeKernelBuffers));
     }
 
     static void stop(void* ctx) {
@@ -610,7 +611,9 @@ private:
                 iio_buffer* buf = iio_device_create_buffer(dev, s, false);
                 if (buf) {
                     if (s != plan.samples || k != plan.kernelBuffers) {
-                        flog::warn("PlutoSDR: negotiated RX buffer {} x {} (requested {} x {})", s, k, plan.samples, plan.kernelBuffers);
+                        flog::warn("PlutoSDR: negotiated RX buffer {} x {} (requested {} x {})",
+                                   static_cast<uint64_t>(s), static_cast<uint32_t>(k),
+                                   static_cast<uint64_t>(plan.samples), static_cast<uint32_t>(plan.kernelBuffers));
                     }
                     *outSamples = s;
                     *outKernelBuffers = k;
