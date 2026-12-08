@@ -105,7 +105,7 @@ bash packaging/linux/build_deb.sh release
 需要 JDK 17+、Android SDK（platform 35）、NDK 27.2.12479018、SDK CMake 3.31.5、patchelf，以及 python3-mako。
 
 ```bash
-# 依赖：zstd 1.5.6、fftw 3.3.10、volk 3.1.2 发布包放入 archives/，LIBUSB_SRC 指向 libusb 1.0.27 源码
+# 依赖：zstd 1.5.6、fftw 3.3.10、volk 3.1.2、libxml2 2.13.5、libiio 0.26、libad9361-iio 0.3 发布包放入 archives/，LIBUSB_SRC 指向 libusb 1.0.27 源码
 ANDROID_NDK=... CMAKE=.../cmake/3.31.5/bin/cmake LIBUSB_SRC=... android/tools/build_deps.sh archives kit
 cd android && ./gradlew -PsdrKitRoot=$PWD/../kit assembleRelease
 ```
@@ -115,6 +115,9 @@ cd android && ./gradlew -PsdrKitRoot=$PWD/../kit assembleRelease
 ## 本分支相对上游的改动
 
 - `source_modules/omnicore_source`：OmniCore SDR 源模块与 OmniCore Host 子模块。
+- `source_modules/plutosdr_source`（拉取/合并上游代码时需保留）：
+  - `src/main.cpp`：`deviceWhiteList` 在上游 `{"PLUTO", "ANTSDR", "LIBRESDR"}` 基础上新增 `"SDR"`、`"sdr"`、`"AD9361"`、`"AD9363"`、`"AD9364"`，以识别通用 AD9361/AD9363/AD9364 及网络 IIO 设备（说明：当 IIO 设备描述不含原厂 `),` 型号分隔和 `serial=...` 字段时，下拉框会显示为 `(ip) Unknown [unknown]`，但连接与收发功能正常）。
+  - `CMakeLists.txt`：macOS（`Darwin`）分支优先通过 `pkg-config` 查找 `libiio` / `libad9361`（未找到时回退到 `/Library/Frameworks/{iio,ad9361}.framework`）；全平台发布构建均开启 `OPT_BUILD_PLUTOSDR_SOURCE=ON`（Windows / macOS / Android 内置 `libiio 0.26` + `libad9361 0.3`，Ubuntu 使用系统 `libiio 0.25` + `libad9361 0.3`）。
 - `core`：默认加入 OmniCore SDR 源，并把它设为默认信号源；旧配置自动补上；Android 识别 VID `1a86` / PID `5537`。
 - Windows：支持 MinGW / MSYS2 编译（链接 ws2_32/iphlpapi，导出 core 符号，替换已移除的 `std::wstring_convert`）；启动时切换到程序目录，程序目录不可写（安装版）时设置改存 `%APPDATA%\OmniCore-SDR-SDRPlusPlus`。
 - Android：工程升级到 AGP 8.7 / NDK 27，依赖目录可配置（`SDR_KIT_ROOT`），16 KB 页对齐，USB 授权优先 OmniCore 设备。
