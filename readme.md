@@ -4,17 +4,17 @@
 
 This is an independent fork of SDR++ with a native OmniCore SDR (AD9361) source through OmniCore Host. Everything else is upstream SDR++.
 
-- [下载 Windows / Linux / macOS / Android 1.3.2](https://github.com/Liren66/OmniCore-SDR-SDRPlusPlus/releases/tag/v1.3.2-och1.1.0)
+- [下载 Windows / Linux / macOS / Android 1.3.2](https://github.com/Liren66/OmniCore-SDR-SDRPlusPlus/releases/tag/v1.3.2-och1.1.1)
 - [OmniCore Host 驱动库](https://github.com/Liren66/OmniCore-SDR-Host)
 - [上游 SDR++ 完整说明（英文）](readme.upstream.md)
 
-版本号与上游 SDR++ 保持一致，当前为 **1.3.2**。发行标签另标内置 OCH 版本，本次为 `v1.3.2-och1.1.0`。
+版本号与上游 SDR++ 保持一致，当前为 **1.3.2**。发行标签另标内置 OCH 版本，本次为 `v1.3.2-och1.1.1`。
 
-> **固件要求**：内置 OmniCore Host **1.1.0**。`122.88 MSPS` 单通道超频与全模式 `8-bit` USB IQ 需要固件 `CH32H417_IP 1.3 (0x01030003)` + `SDK_CMD_1.4_20261225_OC122_IQ8ALL`（`overclock_122m=1`、`iq8_all_modes=1`）；向后兼容 [v2026.11.08](https://github.com/Liren66/OmniCore-SDR-Firmware/releases/tag/v2026.11.08) 及 v2026.11.07 起的成帧固件（`<= 61.44 MSPS`、`12-bit`）。v2026.11.07 之前的旧固件需要先升级，旧版程序（内置 OCH 0.5.0）则无法打开新固件。
+> **固件要求**：内置 OmniCore Host **1.1.1**。`122.88 MSPS` 单通道超频与全模式 `8-bit` USB IQ 推荐使用固件 **[v2026.12.25.1](https://github.com/Liren66/OmniCore-SDR-Firmware/releases/tag/v2026.12.25.1)**（`CH32H417_IP 1.3 (0x01030003)` + `SDK_CMD_1.4_20261225_OC122_IQ8ALL`，`overclock_122m=1`、`iq8_all_modes=1`，超频期间保持宽带模拟 BBF/TIA）；向后兼容 [v2026.11.08](https://github.com/Liren66/OmniCore-SDR-Firmware/releases/tag/v2026.11.08) 及 v2026.11.07 起的成帧固件（`<= 61.44 MSPS`、`12-bit`）。v2026.11.07 之前的旧固件需要先升级，旧版程序（内置 OCH 0.5.0）则无法打开新固件。
 
 | 发布包 | 平台 | 说明 |
 | --- | --- | --- |
-| `OmniCore-SDR-SDRPlusPlus-1.3.2-windows-x64-setup.exe` | Windows 10/11 x64 | 安装版，可同时安装 USB 驱动，含 OmniCore Host 1.1.0 |
+| `OmniCore-SDR-SDRPlusPlus-1.3.2-windows-x64-setup.exe` | Windows 10/11 x64 | 安装版，可同时安装 USB 驱动，含 OmniCore Host 1.1.1 |
 | `OmniCore-SDR-SDRPlusPlus-1.3.2-windows-x64.zip` | Windows 10/11 x64 | 免安装版，解压即用 |
 | `OmniCore-SDR-SDRPlusPlus-1.3.2-ubuntu-noble-amd64.deb` | Ubuntu 24.04 x86-64 | 含 `libomnicore` 与 udev 规则 |
 | `OmniCore-SDR-SDRPlusPlus-1.3.2-macos-arm64.dmg` | macOS 15+，Apple Silicon | 将 SDR++.app 拖到 Applications，内含 OmniCore Host |
@@ -30,7 +30,7 @@ This is an independent fork of SDR++ with a native OmniCore SDR (AD9361) source 
 | 采样率 | 2.5 – 122.88 MSPS（含 `30.72 / 61.44` 及单通道超频档 `70 / 80 / 90 / 100 / 110 / 120 / 122.88 MSPS`）。停止时修改 |
 | Input | RX1 / RX2。停止时修改 |
 | USB IQ | `12-bit` / `8-bit`。停止时修改；全模式 `8-bit` 需 `iq8_all_modes=1` 固件，`122.88 MSPS` 下可将 USB 吞吐由 ~368 MB/s 降至 ~245 MB/s |
-| Bandwidth | AD9361 模拟滤波器 0.2 – 56 MHz；Auto = 采样率的 95 % |
+| Bandwidth | AD9361 模拟滤波器 0.2 – 56 MHz（Auto = 采样率的 95 %）；超频模式（`> 61.44 MSPS`）自动切换为 `Wideband (OC)` 宽带模拟 BBF（不再受 56 MHz 选项限制） |
 | Gain Mode | Manual / Fast Attack / Slow Attack / Hybrid（AD9361 自带 AGC） |
 | Gain | 手动增益 0 – 73 dB（1.3 GHz 以上上限 71 dB，4 GHz 以上 62 dB） |
 | DC / IQ Correction | AD9361 的 RX 直流与正交跟踪，默认开启 |
@@ -70,7 +70,7 @@ Android 版包含 OmniCore SDR 源、PlutoSDR（扩展 AD9361/IIO 白名单，�
 
 ## 从源码构建
 
-OmniCore Host 以 git 子模块形式引入（`source_modules/omnicore_source/omnicore-host`，固定在 1.1.0），编译时一起构建：
+OmniCore Host 以 git 子模块形式引入（`source_modules/omnicore_source/omnicore-host`，固定在 1.1.1），编译时一起构建：
 
 ```bash
 git clone --recursive https://github.com/Liren66/OmniCore-SDR-SDRPlusPlus.git

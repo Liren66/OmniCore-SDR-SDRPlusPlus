@@ -237,7 +237,10 @@ private:
         config.release(true);
     }
 
+    bool isOverclock() const { return samplerate > BASE_MAX_RATE; }
+
     uint32_t bandwidthHz() const {
+        if (isOverclock()) { return 56000000u; }
         double bw = bandwidth > 0 ? bandwidth : samplerate * 0.95;
         return (uint32_t)std::llround(std::clamp(bw, 0.2e6, 56e6));
     }
@@ -489,7 +492,13 @@ private:
 
         SmGui::LeftLabel("Bandwidth");
         SmGui::FillWidth();
-        if (SmGui::Combo(CONCAT("##_omnicore_bw_", _this->name), &_this->bwId, _this->bandwidths.txt)) {
+        if (_this->isOverclock()) {
+            int ocBwId = 0;
+            SmGui::BeginDisabled();
+            SmGui::Combo(CONCAT("##_omnicore_bw_oc_", _this->name), &ocBwId, "Wideband (OC)\0");
+            SmGui::EndDisabled();
+        }
+        else if (SmGui::Combo(CONCAT("##_omnicore_bw_", _this->name), &_this->bwId, _this->bandwidths.txt)) {
             _this->bandwidth = _this->bandwidths.key(_this->bwId);
             _this->reconfigure();
             _this->saveSetting("bandwidth", _this->bandwidth);
@@ -558,7 +567,7 @@ private:
             }
         }
         else if (_this->samplerate > BASE_MAX_RATE) {
-            SmGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Overclock (>61.44 MSPS): requires overclock_122m firmware");
+            SmGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Overclock (>61.44 MSPS): Wideband BBF (requires overclock_122m firmware)");
         }
         std::string err = _this->getLastError();
         if (!err.empty()) {
