@@ -1,10 +1,11 @@
 // OmniCore SDR source for SDR++ (AD9361 + Zynq + CH32H417 USB 3 bridge), through OmniCore Host (OCH), the radio's
 // own driver library (omnicore-host submodule, OCH ABI 1).
 //
-// One receive input (RX1 or RX2) at up to 61.44 MSPS, 12-bit samples as normalised float I/Q. Frequency, gain,
-// gain mode and analog bandwidth change while streaming (since OCH 0.4.7 a change of frequency or gain alone does not
-// pause the stream); the input and the sample rate are chosen while stopped. The AD9361's RX DC and IQ tracking
-// and its RX RSSI (relative dB, read twice a second while receiving) are shown in the menu.
+// One receive input (RX1 or RX2) at up to 122.88 MSPS (1R1T overclock above 61.44 MSPS), 12-bit or 8-bit USB IQ as
+// normalised float I/Q. Frequency, gain, gain mode and analog bandwidth change while streaming (since OCH 0.4.7 a
+// change of frequency or gain alone does not pause the stream); the input, USB IQ width and sample rate are chosen
+// while stopped. The AD9361's RX DC and IQ tracking and its RX RSSI (relative dB, read twice a second while receiving)
+// are shown in the menu.
 #include <utils/flog.h>
 #include <module.h>
 #include <gui/gui.h>
@@ -44,7 +45,9 @@ ConfigManager config;
 namespace {
     constexpr double MIN_FREQ = 70e6, MAX_FREQ = 6e9;   // what OCH accepts (the AD9361 in its AD9364 range)
     constexpr double MAX_TX_ATTEN = 89.75;              // TX is not used here: both outputs at least power
+    constexpr double BASE_MAX_RATE = 61.44e6;
     constexpr double USB2_RATE = 14e6;                  // one 12-bit channel over USB 2.0 High-Speed without loss
+    constexpr double USB2_RATE_8BIT = 20e6;             // one 8-bit channel over USB 2.0 High-Speed without loss
     constexpr uint32_t RECV_TIMEOUT_MS = 200;
 
     // The highest manual RX gain of the AD9361's gain tables at f; OCH refuses more
@@ -78,9 +81,10 @@ public:
     OmniCoreSourceModule(std::string name) {
         this->name = name;
 
-        // Sample rates: the AD9361 without its FIR runs from 2.084 MSPS (12x the rate >= 25 MHz) to 61.44 MSPS
+        // Sample rates: standard AD9361 rates up to 61.44 MSPS, plus BBPLL-exact 1R1T overclock rates up to 122.88 MSPS
         const double rates[] = { 2.5e6, 3e6, 4e6, 5e6, 6e6, 8e6, 10e6, 12e6, 14e6, 15e6, 16e6, 20e6,
-                                 25e6, 30e6, 30.72e6, 40e6, 50e6, 56e6, 61.44e6 };
+                                 25e6, 30e6, 30.72e6, 40e6, 50e6, 56e6, 61.44e6,
+                                 70e6, 80e6, 90e6, 100e6, 110e6, 120e6, 122.88e6 };
         for (double r : rates) { samplerates.define((int)r, scaled(r), r); }
 
         // Analog filter bandwidths (0 = automatic: 95 % of the sample rate)
@@ -91,6 +95,9 @@ public:
 
         ports.define("rx1", "RX1", 1);
         ports.define("rx2", "RX2", 2);
+
+        iqModes.define(12, "12-bit", 12);
+        iqModes.define(8, "8-bit", 8);
 
         gainModes.define("manual", "Manual", 0);
         gainModes.define("fast_attack", "Fast Attack", 1);
@@ -180,11 +187,13 @@ private:
         samplerate = 4000000;
         bandwidth = 0;
         portId = 0;
+        iqId = 0;
         gmId = 0;
         gain = 40;
         dcCorrection = true;
         iqCorrection = true;
         showRssi = true;
+        setLastError("");
 
         config.acquire();
         json& d = config.conf["devices"][serial];
@@ -193,6 +202,10 @@ private:
         if (d.contains("port")) {
             std::string p = d["port"];
             if (ports.keyExists(p)) { portId = ports.keyId(p); }
+        }
+        if (d.contains("usbIqBits") && d["usbIqBits"].is_number_integer()) {
+            int bits = d["usbIqBits"];
+            if (iqModes.keyExists(bits)) { iqId = iqModes.keyId(bits); }
         }
         if (d.contains("gainMode")) {
             std::string gm = d["gainMode"];
@@ -229,6 +242,16 @@ private:
         return (uint32_t)std::llround(std::clamp(bw, 0.2e6, 56e6));
     }
 
+    void setLastError(const std::string& msg) {
+        std::lock_guard<std::mutex> lck(errMtx);
+        lastError = msg;
+    }
+
+    std::string getLastError() {
+        std::lock_guard<std::mutex> lck(errMtx);
+        return lastError;
+    }
+
     // The receive part of the configuration from the menu's values (devMtx)
     void fillConfig(och_config& c) {
         c.sample_rate = (uint32_t)samplerate;
@@ -238,6 +261,7 @@ private:
         c.rx_frequency = (uint64_t)std::llround(f);
         c.rx_bandwidth = bandwidthHz();
         c.rx_agc = (uint32_t)gainModes.value(gmId);
+        c.usb_iq_bits = (uint32_t)iqModes.value(iqId);
         float g = std::clamp<float>(std::round(gain), 0.0f, maxRxGain(f));
         c.rx_gain[0] = c.rx_gain[1] = g;
         c.tx_attenuation[0] = c.tx_attenuation[1] = MAX_TX_ATTEN;
@@ -251,9 +275,12 @@ private:
         fillConfig(c);
         int rc = och_configure(dev, &c);
         if (rc != OCH_OK) {
-            flog::error("OmniCore: configuration refused: {}", ochError(rc));
+            std::string err = ochError(rc);
+            setLastError(err);
+            flog::error("OmniCore: configuration refused: {}", err);
             return false;
         }
+        setLastError("");
         cfg = c;
         return true;
     }
@@ -303,6 +330,7 @@ private:
         }
 
         std::lock_guard<std::mutex> lck(_this->devMtx);
+        _this->setLastError("");
         int rc;
 #ifndef __ANDROID__
         rc = och_open(_this->selectedSerial.c_str(), &_this->dev);
@@ -311,7 +339,9 @@ private:
 #endif
         if (rc != OCH_OK || !_this->dev) {
             _this->dev = NULL;
-            flog::error("OmniCore: cannot open radio {}: {}{}", _this->selectedSerial, ochError(rc),
+            std::string err = ochError(rc);
+            _this->setLastError(err);
+            flog::error("OmniCore: cannot open radio {}: {}{}", _this->selectedSerial, err,
                         rc == OCH_BUSY ? " (another program has it open)" : "");
             return;
         }
@@ -347,7 +377,9 @@ private:
         args.format = OCH_FC32;
         rc = och_create_stream(_this->dev, &args, &_this->rx);
         if (rc != OCH_OK || !_this->rx) {
-            flog::error("OmniCore: cannot create the receive stream: {}", ochError(rc));
+            std::string err = ochError(rc);
+            _this->setLastError(err);
+            flog::error("OmniCore: cannot create the receive stream: {}", err);
             _this->rx = NULL;
             och_close(_this->dev);
             _this->dev = NULL;
@@ -355,7 +387,9 @@ private:
         }
         rc = och_start(_this->rx);
         if (rc != OCH_OK) {
-            flog::error("OmniCore: cannot start the receive stream: {}", ochError(rc));
+            std::string err = ochError(rc);
+            _this->setLastError(err);
+            flog::error("OmniCore: cannot start the receive stream: {}", err);
             och_destroy_stream(_this->rx);
             _this->rx = NULL;
             och_close(_this->dev);
@@ -446,6 +480,11 @@ private:
         if (SmGui::Combo(CONCAT("##_omnicore_port_", _this->name), &_this->portId, _this->ports.txt)) {
             _this->saveSetting("port", _this->ports.key(_this->portId));
         }
+        SmGui::LeftLabel("USB IQ");
+        SmGui::FillWidth();
+        if (SmGui::Combo(CONCAT("##_omnicore_iqbits_", _this->name), &_this->iqId, _this->iqModes.txt)) {
+            _this->saveSetting("usbIqBits", _this->iqModes.key(_this->iqId));
+        }
         if (_this->running) { SmGui::EndDisabled(); }
 
         SmGui::LeftLabel("Bandwidth");
@@ -505,16 +544,25 @@ private:
                 else { snprintf(buf, sizeof(buf), "RSSI: --"); }
                 SmGui::Text(buf);
             }
-            snprintf(buf, sizeof(buf), "USB %s, overflows %llu host / %llu radio",
+            snprintf(buf, sizeof(buf), "USB %s (%u-bit), overflows %llu host / %llu radio",
                      _this->info.usb_speed_mbps >= 5000 ? "3" : (_this->info.usb_speed_mbps == 480 ? "2.0" : "?"),
+                     _this->cfg.usb_iq_bits == 8 ? 8u : 12u,
                      (unsigned long long)_this->hostOverflows.load(), (unsigned long long)_this->deviceOverflows.load());
             SmGui::Text(buf);
-            if (_this->info.usb_speed_mbps == 480 && _this->samplerate > USB2_RATE) {
-                SmGui::TextColored(ImVec4(1.0f, 0.6f, 0.0f, 1.0f), "USB 2.0 carries ~14 MSPS: use USB 3 or a lower rate");
+            double usb2Limit = (_this->cfg.usb_iq_bits == 8) ? USB2_RATE_8BIT : USB2_RATE;
+            if (_this->info.usb_speed_mbps == 480 && _this->samplerate > usb2Limit) {
+                SmGui::TextColored(ImVec4(1.0f, 0.6f, 0.0f, 1.0f), "USB 2.0 carries ~14 MSPS (12-bit) / ~20 MSPS (8-bit): use USB 3 or a lower rate");
             }
             if (!_this->correctionSupported) {
                 SmGui::Text("Firmware has no RX DC/IQ correction control");
             }
+        }
+        else if (_this->samplerate > BASE_MAX_RATE) {
+            SmGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Overclock (>61.44 MSPS): requires overclock_122m firmware");
+        }
+        std::string err = _this->getLastError();
+        if (!err.empty()) {
+            SmGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), err.c_str());
         }
     }
 
@@ -584,10 +632,14 @@ private:
     std::atomic<bool> rssiValid = false;
     std::atomic<double> rssiDb = 0;
 
+    std::mutex errMtx;
+    std::string lastError;
+
     int devId = 0;
     int srId = 0;
     int bwId = 0;
     int portId = 0;
+    int iqId = 0;
     int gmId = 0;
 
 #ifdef __ANDROID__
@@ -598,6 +650,7 @@ private:
     OptionList<int, double> samplerates;
     OptionList<int, double> bandwidths;
     OptionList<std::string, int> ports;
+    OptionList<int, int> iqModes;
     OptionList<std::string, int> gainModes;
 };
 
