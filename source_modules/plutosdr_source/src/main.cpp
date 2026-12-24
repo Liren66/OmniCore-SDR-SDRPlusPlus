@@ -10,6 +10,7 @@
 #include <utils/optionlist.h>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -44,6 +45,35 @@ const std::vector<const char*> deviceWhiteList = {
 namespace {
     constexpr size_t RING_SLOTS = 8;
     constexpr size_t MAX_SWAP_SAMPLES = 262144;
+    constexpr const char* MANUAL_DEV_KEY = "manual_uri";
+    constexpr const char* MANUAL_DEV_LABEL = "Manual IP / URI";
+
+    std::string normalizeManualUri(const char* raw) {
+        if (!raw) { return ""; }
+        std::string s(raw);
+        size_t start = s.find_first_not_of(" \t\r\n");
+        if (start == std::string::npos) { return ""; }
+        size_t end = s.find_last_not_of(" \t\r\n");
+        s = s.substr(start, end - start + 1);
+
+        const char* schemes[] = { "ip:", "usb:", "local:", "serial:" };
+        for (const char* scheme : schemes) {
+            size_t len = std::strlen(scheme);
+            if (s.size() >= len) {
+                bool match = true;
+                for (size_t i = 0; i < len; ++i) {
+                    if (std::tolower(static_cast<unsigned char>(s[i])) != scheme[i]) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) {
+                    return std::string(scheme) + s.substr(len);
+                }
+            }
+        }
+        return "ip:" + s;
+    }
 
     struct BufferPlan {
         size_t samples;
@@ -108,13 +138,19 @@ public:
         bufferSizes.define(1048576, "1M", 1048576);
         bufferSizes.define(2097152, "2M", 2097152);
 
+        // Load device & manual URI before refreshing so the manual entry gets the saved value
+        config.acquire();
+        if (config.conf.contains("manualUri") && config.conf["manualUri"].is_string()) {
+            std::string savedManual = config.conf["manualUri"];
+            snprintf(manualUriBuf, sizeof(manualUriBuf), "%s", savedManual.c_str());
+        }
+        devDesc = config.conf["device"];
+        config.release();
+
         // Enumerate devices
         refresh();
 
         // Select device
-        config.acquire();
-        devDesc = config.conf["device"];
-        config.release();
         select(devDesc);
 
         // Register source
@@ -171,89 +207,86 @@ private:
         iio_scan_context* sctx = iio_create_scan_context(NULL, 0);
         if (!sctx) {
             flog::error("Failed get scan context");
-            return;
         }
+        else {
+            // Create parsing regexes
+            std::regex backendRgx(".+(?=:)", std::regex::ECMAScript);
+            std::regex modelRgx("\\(.+(?=\\),)", std::regex::ECMAScript);
+            std::regex serialRgx("serial=[^ ]+", std::regex::ECMAScript);
 
-        // Create parsing regexes
-        std::regex backendRgx(".+(?=:)", std::regex::ECMAScript);
-        std::regex modelRgx("\\(.+(?=\\),)", std::regex::ECMAScript);
-        std::regex serialRgx("serial=[^ ]+", std::regex::ECMAScript);
+            // Enumerate devices
+            iio_context_info** ctxInfoList = NULL;
+            ssize_t count = iio_scan_context_get_info_list(sctx, &ctxInfoList);
+            if (count < 0) {
+                flog::error("Failed to enumerate contexts");
+            }
+            else {
+                for (ssize_t i = 0; i < count; i++) {
+                    iio_context_info* info = ctxInfoList[i];
+                    std::string desc = iio_context_info_get_description(info);
+                    std::string duri = iio_context_info_get_uri(info);
 
-        // Enumerate devices
-        iio_context_info** ctxInfoList;
-        ssize_t count = iio_scan_context_get_info_list(sctx, &ctxInfoList);
-        if (count < 0) {
-            flog::error("Failed to enumerate contexts");
-            return;
-        }
-        for (ssize_t i = 0; i < count; i++) {
-            iio_context_info* info = ctxInfoList[i];
-            std::string desc = iio_context_info_get_description(info);
-            std::string duri = iio_context_info_get_uri(info);
+                    // Compute an upper case version of the desc for device detection
+                    std::string upperDesc;
+                    upperDesc.reserve(desc.size());
+                    for (char c : desc) { upperDesc += std::toupper(c); }
 
-            // Compute an upper case version of the desc for device detection
-            std::string upperDesc;
-            upperDesc.reserve(desc.size());
-            for (char c : desc) { upperDesc += std::toupper(c); }
+                    // If the device is not a plutosdr, don't include it
+                    bool isPluto = false;
+                    for (const auto type : deviceWhiteList) {
+                        if (upperDesc.find(type) != std::string::npos) {
+                            isPluto = true;
+                            break;
+                        }
+                    }
+                    if (!isPluto) {
+                        flog::warn("Ignored IIO device: [{}] {}", duri, desc);
+                        continue;
+                    }
 
-            // If the device is not a plutosdr, don't include it
-            bool isPluto = false;
-            for (const auto type : deviceWhiteList) {
-                if (upperDesc.find(type) != std::string::npos) {
-                    isPluto = true;
-                    break;
+                    // Extract the backend
+                    std::string backend = "unknown";
+                    std::smatch backendMatch;
+                    if (std::regex_search(duri, backendMatch, backendRgx)) {
+                        backend = backendMatch[0];
+                    }
+
+                    // Extract the model
+                    std::string model = "Unknown";
+                    std::smatch modelMatch;
+                    if (std::regex_search(desc, modelMatch, modelRgx)) {
+                        model = modelMatch[0];
+                        int parenthPos = model.find('(');
+                        if (parenthPos != std::string::npos) {
+                            model = model.substr(parenthPos+1);
+                        }
+                    }
+
+                    // Extract the serial
+                    std::string serial = "unknown";
+                    std::smatch serialMatch;
+                    if (std::regex_search(desc, serialMatch, serialRgx)) {
+                        serial = serialMatch[0].str().substr(7);
+                    }
+
+                    // Construct the device name
+                    std::string devName = '(' + backend + ") " + model + " [" + serial + ']';
+
+                    // Skip duplicate devices
+                    if (devices.keyExists(desc) || devices.nameExists(devName) || devices.valueExists(duri)) { continue; }
+
+                    // Save device
+                    devices.define(desc, devName, duri);
                 }
-            }
-            if (!isPluto) {
-                flog::warn("Ignored IIO device: [{}] {}", duri, desc);
-                continue;
+                iio_context_info_list_free(ctxInfoList);
             }
 
-            // Extract the backend
-            std::string backend = "unknown";
-            std::smatch backendMatch;
-            if (std::regex_search(duri, backendMatch, backendRgx)) {
-                backend = backendMatch[0];
-            }
-
-            // Extract the model
-            std::string model = "Unknown";
-            std::smatch modelMatch;
-            if (std::regex_search(desc, modelMatch, modelRgx)) {
-                model = modelMatch[0];
-                int parenthPos = model.find('(');
-                if (parenthPos != std::string::npos) {
-                    model = model.substr(parenthPos+1);
-                }
-            }
-
-            // Extract the serial
-            std::string serial = "unknown";
-            std::smatch serialMatch;
-            if (std::regex_search(desc, serialMatch, serialRgx)) {
-                serial = serialMatch[0].str().substr(7);
-            }
-
-            // Construct the device name
-            std::string devName = '(' + backend + ") " + model + " [" + serial + ']';
-
-            // Skip duplicate devices
-            if (devices.keyExists(desc) || devices.nameExists(devName) || devices.valueExists(duri)) { continue; }
-
-            // Save device
-            devices.define(desc, devName, duri);
+            // Destroy scan context
+            iio_scan_context_destroy(sctx);
         }
-        iio_context_info_list_free(ctxInfoList);
-        
-        // Destroy scan context
-        iio_scan_context_destroy(sctx);
 
-#ifdef __ANDROID__
-        // On Android, a default IP entry must be made (TODO: This is not ideal since the IP cannot be changed)
-        const char* androidURI = "ip:192.168.2.1";
-        const char* androidName = "Default (192.168.2.1)";
-        devices.define(androidName, androidName, androidURI);
-#endif
+        // Always expose a manual IP / URI entry (especially for Android where mDNS/DNS-SD is unavailable)
+        devices.define(MANUAL_DEV_KEY, MANUAL_DEV_LABEL, normalizeManualUri(manualUriBuf));
     }
 
     void select(const std::string& desc) {
@@ -271,7 +304,8 @@ private:
 
         // Update URI
         devDesc = desc;
-        uri = devices.value(devices.keyId(desc));
+        devId = devices.keyId(desc);
+        uri = (devDesc == MANUAL_DEV_KEY) ? normalizeManualUri(manualUriBuf) : devices.value(devId);
 
         // TODO: Enumerate capabilities
 
@@ -353,7 +387,13 @@ private:
         if (_this->running) { return; }
 
         // If no device is selected, give up
-        if (_this->devDesc.empty() || _this->uri.empty()) { return; }
+        if (_this->devDesc == MANUAL_DEV_KEY) {
+            _this->uri = normalizeManualUri(_this->manualUriBuf);
+        }
+        if (_this->devDesc.empty() || _this->uri.empty()) {
+            flog::error("PlutoSDR: no valid device URI selected");
+            return;
+        }
 
         // Open context
         _this->ctx = iio_create_context_from_uri(_this->uri.c_str());
@@ -517,6 +557,17 @@ private:
             config.acquire();
             config.conf["device"] = _this->devices.key(_this->devId);
             config.release(true);
+        }
+
+        if (_this->devDesc == MANUAL_DEV_KEY) {
+            SmGui::LeftLabel("IP / URI");
+            SmGui::FillWidth();
+            if (SmGui::InputText(CONCAT("##_pluto_uri_", _this->name), _this->manualUriBuf, sizeof(_this->manualUriBuf))) {
+                _this->uri = normalizeManualUri(_this->manualUriBuf);
+                config.acquire();
+                config.conf["manualUri"] = std::string(_this->manualUriBuf);
+                config.release(true);
+            }
         }
 
         if (SmGui::Combo(CONCAT("##_pluto_sr_", _this->name), &_this->srId, _this->samplerates.txt)) {
@@ -775,6 +826,7 @@ private:
 
     std::string devDesc = "";
     std::string uri = "";
+    char manualUriBuf[256] = "192.168.2.1";
 
     double freq;
     int samplerate = 4000000;
@@ -798,6 +850,7 @@ private:
 MOD_EXPORT void _INIT_() {
     json defConf = {};
     defConf["device"] = "";
+    defConf["manualUri"] = "192.168.2.1";
     defConf["devices"] = {};
     config.setPath(core::args["root"].s() + "/plutosdr_source_config.json");
     config.load(defConf);
