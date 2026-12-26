@@ -43,7 +43,7 @@ SDRPP_MOD_INFO{
 ConfigManager config;
 
 namespace {
-    constexpr double MIN_FREQ = 70e6, MAX_FREQ = 6e9;   // what OCH accepts (the AD9361 in its AD9364 range)
+    constexpr double MIN_FREQ = 47e6, MAX_FREQ = 6.2e9; // what OCH 1.1.2 accepts (internal LO; external LO stays 70 MHz..4 GHz)
     constexpr double MAX_TX_ATTEN = 89.75;              // TX is not used here: both outputs at least power
     constexpr double BASE_MAX_RATE = 61.44e6;
     constexpr double USB2_RATE = 14e6;                  // one 12-bit channel over USB 2.0 High-Speed without loss
@@ -434,7 +434,7 @@ private:
         OmniCoreSourceModule* _this = (OmniCoreSourceModule*)ctx;
         _this->freq = freq;
         if (freq > 0 && (freq < MIN_FREQ || freq > MAX_FREQ)) {
-            flog::warn("OmniCore: the AD9361 tunes 70 MHz to 6 GHz; {} Hz is clamped", freq);
+            flog::warn("OmniCore: the AD9361 tunes 47 MHz to 6.2 GHz; {} Hz is clamped", freq);
         }
         if (_this->running) {
             std::lock_guard<std::mutex> lck(_this->devMtx);
