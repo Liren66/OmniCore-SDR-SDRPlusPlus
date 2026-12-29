@@ -187,7 +187,7 @@ public:
         }
 
         // Define IQ precision modes (8-bit supported on OmniCore SDR Linux v1.6.0+)
-        iqModes.define("16bit", "16-bit", "16bit");
+        iqModes.define("16bit", "12-bit", "16bit");
         iqModes.define("8bit", "8-bit", "8bit");
 
         // Define gain modes
@@ -585,7 +585,7 @@ private:
                     flog::warn("PlutoSDR: iq_mode=8bit rejected (err {}), falling back to 16bit", wrc);
                     iio_device_attr_write(_this->dev, "iq_mode", "16bit");
                     _this->active8Bit = false;
-                    _this->setLastError("8-bit IQ rejected by device; using 16-bit");
+                    _this->setLastError("8-bit IQ rejected by device; using 12-bit");
                 }
             }
             else {
@@ -593,16 +593,16 @@ private:
                 iio_device_attr_write(_this->dev, "iq_mode", "16bit");
                 _this->active8Bit = false;
                 if (want8Bit && !supports8Bit) {
-                    flog::warn("PlutoSDR: device iq_mode_available does not list 8bit; using 16-bit");
-                    _this->setLastError("8-bit IQ unsupported on this device; using 16-bit");
+                    flog::warn("PlutoSDR: device iq_mode_available does not list 8bit; using 12-bit");
+                    _this->setLastError("8-bit IQ unsupported on this device; using 12-bit");
                 }
             }
         }
         else {
             _this->active8Bit = false;
             if (want8Bit) {
-                flog::warn("PlutoSDR: device does not expose iq_mode (requires OmniCore Linux 1.6.0+); falling back to 16-bit");
-                _this->setLastError("8-bit IQ unsupported on this device; using 16-bit");
+                flog::warn("PlutoSDR: device does not expose iq_mode (requires OmniCore Linux 1.6.0+); falling back to 12-bit");
+                _this->setLastError("8-bit IQ unsupported on this device; using 12-bit");
             }
         }
 
@@ -710,7 +710,7 @@ private:
         _this->dspThread = std::thread(dspWorker, _this);
         flog::info("PlutoSDRSourceModule '{0}': Start ({1}, buffer {2} samples x {3} kernel buffers)!",
                    _this->name,
-                   _this->active8Bit ? "8-bit" : "16-bit",
+                   _this->active8Bit ? "8-bit" : "12-bit",
                    static_cast<uint64_t>(_this->activeBufSamples),
                    static_cast<uint32_t>(_this->activeKernelBuffers));
     }
@@ -900,7 +900,7 @@ private:
             char buf[160];
             double actualSr = _this->measuredSampleRate.load(std::memory_order_relaxed);
             uint64_t drops = _this->hostDrops.load(std::memory_order_relaxed);
-            const char* prec = _this->active8Bit ? "8-bit" : "16-bit";
+            const char* prec = _this->active8Bit ? "8-bit" : "12-bit";
             if (actualSr > 0.0) {
                 snprintf(buf, sizeof(buf), "%s | Buf: %s x %u | %.2f MSPS (drops: %llu)",
                          prec,

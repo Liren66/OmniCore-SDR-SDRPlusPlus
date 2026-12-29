@@ -4,17 +4,17 @@
 
 This is an independent fork of SDR++ with a native OmniCore SDR (AD9361) source through OmniCore Host. Everything else is upstream SDR++.
 
-- [下载 Windows / Linux / macOS / Android 1.3.2](https://github.com/Liren66/OmniCore-SDR-SDRPlusPlus/releases/tag/v1.3.2-och1.1.2-r2)
+- [下载 Windows / Linux / macOS / Android 1.3.2](https://github.com/Liren66/OmniCore-SDR-SDRPlusPlus/releases/tag/v1.3.2-och1.1.3)
 - [OmniCore Host 驱动库](https://github.com/Liren66/OmniCore-SDR-Host)
 - [上游 SDR++ 完整说明（英文）](readme.upstream.md)
 
-版本号与上游 SDR++ 保持一致，当前为 **1.3.2**。发行标签另标内置 OCH 版本，本次为 `v1.3.2-och1.1.2-r2`。
+版本号与上游 SDR++ 保持一致，当前为 **1.3.2**。发行标签另标内置 OCH 版本，本次为 `v1.3.2-och1.1.3`。
 
-> **固件要求**：内置 OmniCore Host **1.1.2**。`47 MHz – 6.2 GHz` 扩展内部本振、`122.88 MSPS` 单通道超频与全模式 `8-bit` USB IQ 推荐使用固件 **[v2026.12.26](https://github.com/Liren66/OmniCore-SDR-Firmware/releases/tag/v2026.12.26)**；向后兼容 [v2026.12.25.1](https://github.com/Liren66/OmniCore-SDR-Firmware/releases/tag/v2026.12.25.1)（`70 MHz – 6 GHz`、`122.88 MSPS`、`8-bit`）以及 [v2026.11.08](https://github.com/Liren66/OmniCore-SDR-Firmware/releases/tag/v2026.11.08) 及 v2026.11.07 起的成帧固件（`<= 61.44 MSPS`、`12-bit`、`70 MHz – 6 GHz`）。v2026.11.07 之前的旧固件需要先升级，旧版程序（内置 OCH 0.5.0）则无法打开新固件。
+> **固件要求**：内置 OmniCore Host **1.1.3**（`<= 61.44 MSPS` 自动启用 4 档线性相位 Kaiser 抽取/插值 FIR 消除低增益频谱中心凹坑，对桌面端与 Android 全局生效，`> 61.44 MSPS` 自动旁路）。`47 MHz – 6.2 GHz` 扩展内部本振、`122.88 MSPS` 单通道超频与全模式 `8-bit` USB IQ 推荐使用固件 **[v2026.12.29](https://github.com/Liren66/OmniCore-SDR-Firmware/releases/tag/v2026.12.29)**（或 **[v2026.12.26](https://github.com/Liren66/OmniCore-SDR-Firmware/releases/tag/v2026.12.26)**）；向后兼容 [v2026.12.25.1](https://github.com/Liren66/OmniCore-SDR-Firmware/releases/tag/v2026.12.25.1)（`70 MHz – 6 GHz`、`122.88 MSPS`、`8-bit`）以及 [v2026.11.08](https://github.com/Liren66/OmniCore-SDR-Firmware/releases/tag/v2026.11.08) 及 v2026.11.07 起的成帧固件（`<= 61.44 MSPS`、`12-bit`、`70 MHz – 6 GHz`）。v2026.11.07 之前的旧固件需要先升级，旧版程序（内置 OCH 0.5.0）则无法打开新固件。
 
 | 发布包 | 平台 | 说明 |
 | --- | --- | --- |
-| `OmniCore-SDR-SDRPlusPlus-1.3.2-windows-x64-setup.exe` | Windows 10/11 x64 | 安装版，可同时安装 USB 驱动，含 OmniCore Host 1.1.2 |
+| `OmniCore-SDR-SDRPlusPlus-1.3.2-windows-x64-setup.exe` | Windows 10/11 x64 | 安装版，可同时安装 USB 驱动，含 OmniCore Host 1.1.3 |
 | `OmniCore-SDR-SDRPlusPlus-1.3.2-windows-x64.zip` | Windows 10/11 x64 | 免安装版，解压即用 |
 | `OmniCore-SDR-SDRPlusPlus-1.3.2-ubuntu-noble-amd64.deb` | Ubuntu 24.04 x86-64 | 含 `libomnicore` 与 udev 规则 |
 | `OmniCore-SDR-SDRPlusPlus-1.3.2-macos-arm64.dmg` | macOS 15+，Apple Silicon | 将 SDR++.app 拖到 Applications，内含 OmniCore Host |
@@ -48,7 +48,7 @@ SDR++ 只做接收，本分支不提供 TX。发射端在每次配置时均设�
 
 两种版本都包含 `omnicore.dll`、`libusbK.dll` 和全部运行库。同一时刻只能有一个程序打开设备；使用前请关闭 `och`、OnAir 等其他占用设备的程序。
 
-Windows 版用 MSYS2 UCRT64 (GCC) 编译。包内带 RTL-SDR、HackRF、PlutoSDR（含 `AD9361`/`AD9363`/`AD9364`/`SDR` 扩展 IIO 白名单，识别 OmniCore SDR Linux `v1.6.0+` 时支持 `IQ Mode` `16-bit`/`8-bit` 切换、自动读取 `47 MHz – 6.2 GHz` 本振范围与 `56 MHz` 模拟带宽上限，内置 `libiio 0.26` 与 `libad9361`）及网络类源（rtl_tcp、SpyServer、SDR++ Server 等）；Airspy、SoapySDR 等模块未打包。
+Windows 版用 MSYS2 UCRT64 (GCC) 编译。包内带 RTL-SDR、HackRF、PlutoSDR（含 `AD9361`/`AD9363`/`AD9364`/`SDR` 扩展 IIO 白名单，识别 OmniCore SDR Linux `v1.6.0+` 时支持 `IQ Mode` `12-bit`/`8-bit` 切换，界面按 AD9361 12 位精度显示 `12-bit`，底层对应内核 `iq_mode=16bit`，自动读取 `47 MHz – 6.2 GHz` 本振范围与 `56 MHz` 模拟带宽上限，内置 `libiio 0.26` 与 `libad9361`）及网络类源（rtl_tcp、SpyServer、SDR++ Server 等）；Airspy、SoapySDR 等模块未打包。
 
 ## Linux 使用（Ubuntu 24.04）
 
@@ -66,11 +66,11 @@ sudo apt install ./OmniCore-SDR-SDRPlusPlus-1.3.2-ubuntu-noble-amd64.deb
 2. 用 OTG 线连接 OmniCore SDR。系统询问时选择用 **OmniCore SDR++** 打开，并允许 USB 访问。应用运行时插入设备也会弹出授权。
 3. 在 Source 中选择 OmniCore SDR 并开始接收。建议从 4 MSPS 开始；持续吞吐取决于手机 USB 接口和供电，需要时使用带电源的 USB 集线器。
 
-Android 版与桌面版共用同一套 OmniCore Host 1.1.2 源模块，支持全部新特性（`47 MHz – 6.2 GHz` 内部本振、`122.88 MSPS` 超频、`USB IQ 12-bit/8-bit`、`Wideband (OC)` 宽带 BBF，实测持续吞吐仍受手机 USB 接口与供电限制）。此外还包含 PlutoSDR（扩展 AD9361/IIO 白名单，内置 `libiio 0.26` 与 `libad9361`；因 Android 版 `libiio` 不含 mDNS/DNS-SD 自动发现，可在设备下拉框选择 **`Manual IP / URI`** 手动输入局域网 IP 或 `ip:<地址>` 连接并自动保存；连接 OmniCore SDR Linux `v1.6.0+` 时同步支持 `IQ Mode` `16-bit`/`8-bit` 精度切换、自动识别 `47 MHz – 6.2 GHz` 本振范围与 `56 MHz` 模拟带宽上限）源和网络类源（rtl_tcp、SpyServer、SDR++ Server、RFspace、Hermes），不含其他 USB 设备模块。OmniCore Host 在构建时打补丁，以接收 Android 授予的 USB 文件描述符，补丁见 `source_modules/omnicore_source/android/`。
+Android 版与桌面版共用同一套 OmniCore Host 1.1.3 源模块，支持全部新特性（自动 4 档 FIR 消除低增益频谱中心凹坑、`47 MHz – 6.2 GHz` 内部本振、`122.88 MSPS` 超频、`USB IQ 12-bit/8-bit`、`Wideband (OC)` 宽带 BBF，实测持续吞吐仍受手机 USB 接口与供电限制）。此外还包含 PlutoSDR（扩展 AD9361/IIO 白名单，内置 `libiio 0.26` 与 `libad9361`；因 Android 版 `libiio` 不含 mDNS/DNS-SD 自动发现，可在设备下拉框选择 **`Manual IP / URI`** 手动输入局域网 IP 或 `ip:<地址>` 连接并自动保存；连接 OmniCore SDR Linux `v1.6.0+` 时同步支持 `IQ Mode` `12-bit`/`8-bit` 精度切换、自动识别 `47 MHz – 6.2 GHz` 本振范围与 `56 MHz` 模拟带宽上限）源和网络类源（rtl_tcp、SpyServer、SDR++ Server、RFspace、Hermes），不含其他 USB 设备模块。OmniCore Host 在构建时打补丁，以接收 Android 授予的 USB 文件描述符，补丁见 `source_modules/omnicore_source/android/`。
 
 ## 从源码构建
 
-OmniCore Host 以 git 子模块形式引入（`source_modules/omnicore_source/omnicore-host`，固定在 1.1.2），编译时一起构建：
+OmniCore Host 以 git 子模块形式引入（`source_modules/omnicore_source/omnicore-host`，固定在 1.1.3），编译时一起构建：
 
 ```bash
 git clone --recursive https://github.com/Liren66/OmniCore-SDR-SDRPlusPlus.git
@@ -119,7 +119,7 @@ cd android && ./gradlew -PsdrKitRoot=$PWD/../kit assembleRelease
 - `source_modules/plutosdr_source`（拉取/合并上游代码时需保留）：
   - `src/main.cpp`：
     - `deviceWhiteList` 在上游 `{"PLUTO", "ANTSDR", "LIBRESDR"}` 基础上新增 `"SDR"`、`"sdr"`、`"AD9361"`、`"AD9363"`、`"AD9364"`，以识别通用 AD9361/AD9363/AD9364 及网络 IIO 设备（说明：当 IIO 设备描述不含原厂 `),` 型号分隔和 `serial=...` 字段时，下拉框会显示为 `(ip) Unknown [unknown]`，但连接与收发功能正常）。
-    - 识别 OmniCore SDR（或手动 IP/URI 连接暴露 `iq_mode` 属性的 OmniCore Linux `v1.6.0+`）时界面显示 **`IQ Mode`**（`16-bit` / `8-bit`）精度切换；8-bit 模式下仅启用 `voltage0`（禁用 `voltage1`）以匹配 FPGA 双门控，并使用 `volk_8i_s32f_convert_32f` 解包 `{I8, Q8}`，千兆网口单路连续速率可达 `50 MSPS`；非 OmniCore 设备自动回退 `16-bit`。
+    - 识别 OmniCore SDR（或手动 IP/URI 连接暴露 `iq_mode` 属性的 OmniCore Linux `v1.6.0+`）时界面显示 **`IQ Mode`**（`12-bit` / `8-bit`）精度切换（界面按 AD9361 12 位 ADC 精度显示 `12-bit`，底层对应内核 `iq_mode=16bit`）；8-bit 模式下仅启用 `voltage0`（禁用 `voltage1`）以匹配 FPGA 双门控，并使用 `volk_8i_s32f_convert_32f` 解包 `{I8, Q8}`，千兆网口单路连续速率可达 `50 MSPS`；非 OmniCore 设备自动回退 `12-bit`。
     - 自动读取驱动 `frequency_available` 属性以支持 Linux `v1.6.0+` 的 **`47 MHz – 6.2 GHz`** 扩展内部本振（带越界夹紧提示、状态栏显示实测本振范围及 `> 4 GHz` 频段 `62 dB` 增益上限夹紧），并将模拟带宽上限从 `52 MHz` 扩展至 `56 MHz`（含 `0.2 / 0.5 MHz` 低端档位）。
   - `src/main.cpp`（手动 IP / URI 连接）：新增跨平台 **`Manual IP / URI`** 设备选项与持久化 **`IP / URI`** 输入框（默认 `192.168.2.1`，支持直接输入如 `192.168.1.100` 或完整 `ip:192.168.1.100`，并保存至 `plutosdr_source_config.json` 的 `manualUri`），替换原 Android 下写死的 `Default (192.168.2.1)`；同时修复 `refresh()` 在扫描上下文创建/枚举失败时提前返回与句柄泄漏的问题，解决 Android 端 `libiio`（`HAVE_DNS_SD=OFF`）无法自动发现局域网设备的问题。
   - `src/main.cpp`（高采样率吞吐与音频抗抖动优化）：将原固定 `samplerate / 200` 单线程同步接收改为**按采样率自动分档的 IIO 缓冲区与内核缓冲队列**（`Buffer Size` 默认 `Auto`：`<5 MSPS` `32K×4`、`5–10 MSPS` `131072×6`、`10–20 MSPS` `262144×8`、`20–26 MSPS` `524288×8`、`>=26 MSPS` `1048576×8`，手动 `2M` 为 `2097152×4`，支持界面覆盖 `32K`–`2M` 并带 CMA 分配自动回退）；在建 IIO 缓冲区前先预分配 8 槽环形队列，通过 `ioWorker` / `dspWorker` 双线程解耦，大缓冲模式下启动阶段先积攒约 `120–155 ms` 预缓冲余量防止饿死音频回调，界面实时显示实测接收速率（低于目标速率 99% 时高亮提示），停止时调用 `iio_buffer_cancel` 安全退出。
