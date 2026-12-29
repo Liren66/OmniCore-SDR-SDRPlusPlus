@@ -14,10 +14,13 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <regex>
 #include <vector>
+#include <volk/volk.h>
 
 #define CONCAT(a, b) ((std::string(a) + b).c_str())
 
@@ -47,6 +50,65 @@ namespace {
     constexpr size_t MAX_SWAP_SAMPLES = 262144;
     constexpr const char* MANUAL_DEV_KEY = "manual_uri";
     constexpr const char* MANUAL_DEV_LABEL = "Manual IP / URI";
+    constexpr double DEFAULT_LO_MIN = 70e6;
+    constexpr double DEFAULT_LO_MAX = 6e9;
+    constexpr int MAX_RF_BANDWIDTH = 56000000;
+
+    bool containsIgnoreCase(const char* haystack, const char* needle) {
+        if (!haystack || !needle || !*needle) { return false; }
+        size_t nlen = std::strlen(needle);
+        for (const char* p = haystack; *p; ++p) {
+            size_t i = 0;
+            while (i < nlen && p[i] &&
+                   std::tolower(static_cast<unsigned char>(p[i])) == std::tolower(static_cast<unsigned char>(needle[i]))) {
+                ++i;
+            }
+            if (i == nlen) { return true; }
+        }
+        return false;
+    }
+
+    bool isOmniCoreDesc(const std::string& desc) {
+        return containsIgnoreCase(desc.c_str(), "OMNICORE");
+    }
+
+    bool parseIioRange(const char* text, double* outMin, double* outMax) {
+        if (!text || !outMin || !outMax) { return false; }
+        double minV = 0.0, stepV = 0.0, maxV = 0.0;
+        if (std::sscanf(text, " [ %lf %lf %lf ]", &minV, &stepV, &maxV) == 3 ||
+            std::sscanf(text, " %lf %lf %lf", &minV, &stepV, &maxV) == 3) {
+            if (minV > 0.0 && maxV > minV) {
+                *outMin = minV;
+                *outMax = maxV;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    float maxRxGainForFreq(double f) {
+        return f <= 1.3e9 ? 73.0f : (f <= 4e9 ? 71.0f : 62.0f);
+    }
+
+    std::string formatFreqBound(double hz) {
+        char buf[64];
+        if (hz >= 1e9) {
+            std::snprintf(buf, sizeof(buf), "%.3f", hz / 1e9);
+            std::string s = buf;
+            s.erase(s.find_last_not_of('0') + 1);
+            if (!s.empty() && s.back() == '.') { s.pop_back(); }
+            return s + " GHz";
+        }
+        std::snprintf(buf, sizeof(buf), "%.3f", hz / 1e6);
+        std::string s = buf;
+        s.erase(s.find_last_not_of('0') + 1);
+        if (!s.empty() && s.back() == '.') { s.pop_back(); }
+        return s + " MHz";
+    }
+
+    std::string formatFreqRange(double minHz, double maxHz) {
+        return formatFreqBound(minHz) + " - " + formatFreqBound(maxHz);
+    }
 
     std::string normalizeManualUri(const char* raw) {
         if (!raw) { return ""; }
@@ -116,11 +178,17 @@ public:
         }
         samplerates.define(61440000, getBandwdithScaled(61440000.0), 61440000.0);
 
-        // Define valid bandwidths
+        // Define valid bandwidths (AD9361 supports 0.2 - 56 MHz)
         bandwidths.define(0, "Auto", 0);
-        for (int bw = 1000000.0; bw <= 52000000; bw += 500000) {
+        bandwidths.define(200000, getBandwdithScaled(200000.0), 200000);
+        bandwidths.define(500000, getBandwdithScaled(500000.0), 500000);
+        for (int bw = 1000000; bw <= MAX_RF_BANDWIDTH; bw += 500000) {
             bandwidths.define(bw, getBandwdithScaled(bw), bw);
         }
+
+        // Define IQ precision modes (8-bit supported on OmniCore SDR Linux v1.6.0+)
+        iqModes.define("16bit", "16-bit", "16bit");
+        iqModes.define("8bit", "8-bit", "8bit");
 
         // Define gain modes
         gainModes.define("manual", "Manual", "manual");
@@ -313,8 +381,15 @@ private:
         samplerate = 4000000;
         bandwidth = 0;
         bufferSize = 0;
+        iqModeId = 0;
         gmId = 0;
         gain = -1.0f;
+        detectedOmniCore = false;
+        detectedIq8 = false;
+        loMinFreq = DEFAULT_LO_MIN;
+        loMaxFreq = DEFAULT_LO_MAX;
+        loRangeDetected = false;
+        setLastError("");
 
         // Load device config
         config.acquire();
@@ -326,6 +401,12 @@ private:
         }
         if (config.conf["devices"][devDesc].contains("bufferSize")) {
             bufferSize = config.conf["devices"][devDesc]["bufferSize"];
+        }
+        if (config.conf["devices"][devDesc].contains("iqMode") && config.conf["devices"][devDesc]["iqMode"].is_string()) {
+            std::string im = config.conf["devices"][devDesc]["iqMode"];
+            if (iqModes.keyExists(im)) {
+                iqModeId = iqModes.keyId(im);
+            }
         }
         if (config.conf["devices"][devDesc].contains("gainMode")) {
             // Select given gain mode or default if invalid
@@ -382,9 +463,47 @@ private:
         flog::info("PlutoSDRSourceModule '{0}': Menu Deselect!", _this->name);
     }
 
+    void setLastError(const std::string& msg) {
+        std::lock_guard<std::mutex> lck(errMtx);
+        lastError = msg;
+    }
+
+    std::string getLastError() {
+        std::lock_guard<std::mutex> lck(errMtx);
+        return lastError;
+    }
+
+    // Apply LO frequency clamped to detected driver range (ctrlMtx held or before threads start)
+    bool applyFrequency(double requested) {
+        if (!rxLO) { return false; }
+        double target = requested;
+        if (target < loMinFreq || target > loMaxFreq) {
+            double clamped = std::clamp(target, loMinFreq, loMaxFreq);
+            flog::warn("PlutoSDR: LO {} Hz is outside device range ({}), clamped to {} Hz",
+                       target, formatFreqRange(loMinFreq, loMaxFreq), clamped);
+            setLastError("LO clamped to " + formatFreqRange(loMinFreq, loMaxFreq));
+            target = clamped;
+        }
+        int rc = iio_channel_attr_write_longlong(rxLO, "frequency", static_cast<long long>(std::llround(target)));
+        if (rc < 0) {
+            flog::error("PlutoSDR: failed to set LO frequency to {} Hz (err {})", target, rc);
+            setLastError("LO tune failed (" + std::to_string(rc) + ")");
+            return false;
+        }
+        return true;
+    }
+
     static void start(void* ctx) {
         PlutoSDRSourceModule* _this = (PlutoSDRSourceModule*)ctx;
         if (_this->running) { return; }
+
+        _this->setLastError("");
+        _this->active8Bit = false;
+        _this->detectedOmniCore = false;
+        _this->detectedIq8 = false;
+        _this->loMinFreq = DEFAULT_LO_MIN;
+        _this->loMaxFreq = DEFAULT_LO_MAX;
+        _this->loRangeDetected = false;
 
         // If no device is selected, give up
         if (_this->devDesc == MANUAL_DEV_KEY) {
@@ -399,7 +518,13 @@ private:
         _this->ctx = iio_create_context_from_uri(_this->uri.c_str());
         if (_this->ctx == NULL) {
             flog::error("Could not open pluto ({})", _this->uri);
+            _this->setLastError("Could not open " + _this->uri);
             return;
+        }
+
+        const char* hwModel = iio_context_get_attr_value(_this->ctx, "hw_model");
+        if (containsIgnoreCase(hwModel, "OMNICORE")) {
+            _this->detectedOmniCore = true;
         }
 
         // Get phy and device handle
@@ -407,34 +532,103 @@ private:
         if (_this->phy == NULL) {
             flog::error("Could not connect to pluto phy");
             iio_context_destroy(_this->ctx);
+            _this->ctx = NULL;
             return;
         }
         _this->dev = iio_context_find_device(_this->ctx, "cf-ad9361-lpc");
         if (_this->dev == NULL) {
             flog::error("Could not connect to pluto dev");
             iio_context_destroy(_this->ctx);
+            _this->ctx = NULL;
+            _this->phy = NULL;
             return;
         }
 
         // Get RX channels
         _this->rxChan = iio_device_find_channel(_this->phy, "voltage0", false);
         _this->rxLO = iio_device_find_channel(_this->phy, "altvoltage0", true);
+        if (!_this->rxChan || !_this->rxLO) {
+            flog::error("Could not find RX phy channels");
+            iio_context_destroy(_this->ctx);
+            _this->ctx = NULL;
+            _this->phy = NULL;
+            _this->dev = NULL;
+            return;
+        }
+
+        // Probe actual LO range from driver (e.g. [47000000 1 6200000000] on OmniCore Linux 1.6.0+)
+        char rangeBuf[128] = {};
+        if (iio_channel_attr_read(_this->rxLO, "frequency_available", rangeBuf, sizeof(rangeBuf)) > 0) {
+            if (parseIioRange(rangeBuf, &_this->loMinFreq, &_this->loMaxFreq)) {
+                _this->loRangeDetected = true;
+                flog::info("PlutoSDR: detected LO range {} ({})", formatFreqRange(_this->loMinFreq, _this->loMaxFreq), rangeBuf);
+            }
+        }
+
+        // Probe OmniCore Linux v1.6.0+ iq_mode attribute (16bit / 8bit)
+        bool hasIqMode = (iio_device_find_attr(_this->dev, "iq_mode") != NULL);
+        bool want8Bit = (_this->iqModes.value(_this->iqModeId) == "8bit");
+        if (hasIqMode) {
+            _this->detectedOmniCore = true;
+            _this->detectedIq8 = true;
+            char availBuf[128] = {};
+            bool supports8Bit = true;
+            if (iio_device_attr_read(_this->dev, "iq_mode_available", availBuf, sizeof(availBuf)) > 0) {
+                supports8Bit = (std::strstr(availBuf, "8bit") != NULL);
+            }
+            if (want8Bit && supports8Bit) {
+                int wrc = iio_device_attr_write(_this->dev, "iq_mode", "8bit");
+                if (wrc >= 0) {
+                    _this->active8Bit = true;
+                }
+                else {
+                    flog::warn("PlutoSDR: iq_mode=8bit rejected (err {}), falling back to 16bit", wrc);
+                    iio_device_attr_write(_this->dev, "iq_mode", "16bit");
+                    _this->active8Bit = false;
+                    _this->setLastError("8-bit IQ rejected by device; using 16-bit");
+                }
+            }
+            else {
+                // Explicitly restore 16bit to clear any sticky 8bit state left by CLI tools
+                iio_device_attr_write(_this->dev, "iq_mode", "16bit");
+                _this->active8Bit = false;
+                if (want8Bit && !supports8Bit) {
+                    flog::warn("PlutoSDR: device iq_mode_available does not list 8bit; using 16-bit");
+                    _this->setLastError("8-bit IQ unsupported on this device; using 16-bit");
+                }
+            }
+        }
+        else {
+            _this->active8Bit = false;
+            if (want8Bit) {
+                flog::warn("PlutoSDR: device does not expose iq_mode (requires OmniCore Linux 1.6.0+); falling back to 16-bit");
+                _this->setLastError("8-bit IQ unsupported on this device; using 16-bit");
+            }
+        }
 
         // Enable RX LO and disable TX
-        iio_channel_attr_write_bool(iio_device_find_channel(_this->phy, "altvoltage1", true), "powerdown", true);
+        iio_channel* txLO = iio_device_find_channel(_this->phy, "altvoltage1", true);
+        if (txLO) { iio_channel_attr_write_bool(txLO, "powerdown", true); }
         iio_channel_attr_write_bool(_this->rxLO, "powerdown", false);
 
         // Configure RX channel
         iio_channel_attr_write(_this->rxChan, "rf_port_select", "A_BALANCED");
-        iio_channel_attr_write_longlong(_this->rxLO, "frequency", round(_this->freq));                              // Freq
+        _this->applyFrequency(_this->freq);                                                                         // Freq
         iio_channel_attr_write_bool(_this->rxChan, "filter_fir_en", true);                                          // Digital filter
         iio_channel_attr_write_longlong(_this->rxChan, "sampling_frequency", round(_this->samplerate));             // Sample rate
         iio_channel_attr_write(_this->rxChan, "gain_control_mode", _this->gainModes.value(_this->gmId).c_str());    // Gain mode
-        iio_channel_attr_write_double(_this->rxChan, "hardwaregain", _this->gain);                                  // Gain
+        double clampedFreq = std::clamp(_this->freq, _this->loMinFreq, _this->loMaxFreq);
+        float initGain = std::clamp<float>(_this->gain, -1.0f, maxRxGainForFreq(clampedFreq));
+        iio_channel_attr_write_double(_this->rxChan, "hardwaregain", initGain);                                     // Gain
         _this->setBandwidth(_this->bandwidth);
         
         // Configure the ADC filters
-        ad9361_set_bb_rate(_this->phy, round(_this->samplerate));
+        int bbRc = ad9361_set_bb_rate(_this->phy, round(_this->samplerate));
+        if (bbRc < 0) {
+            flog::warn("PlutoSDR: ad9361_set_bb_rate({}) failed ({}), retrying without FIR", _this->samplerate, bbRc);
+            iio_channel_attr_write_bool(_this->rxChan, "filter_fir_en", false);
+            iio_channel_attr_write_longlong(_this->rxChan, "sampling_frequency", round(_this->samplerate));
+        }
 
         BufferPlan plan = selectBufferPlan(_this->samplerate, _this->bufferSize);
         unsigned int timeoutMs = std::max<unsigned int>(5000u,
@@ -444,16 +638,40 @@ private:
         // Acquire and enable RX channels before creating the buffer
         _this->rx0_i = iio_device_find_channel(_this->dev, "voltage0", 0);
         _this->rx0_q = iio_device_find_channel(_this->dev, "voltage1", 0);
-        if (!_this->rx0_i || !_this->rx0_q) {
-            flog::error("Failed to acquire RX channels");
-            iio_context_destroy(_this->ctx);
-            _this->ctx = NULL;
-            return;
+        if (_this->active8Bit) {
+            if (!_this->rx0_i) {
+                flog::error("Failed to acquire RX I channel for 8-bit IQ mode");
+                iio_context_destroy(_this->ctx);
+                _this->ctx = NULL;
+                _this->phy = NULL;
+                _this->dev = NULL;
+                _this->rxLO = NULL;
+                _this->rxChan = NULL;
+                return;
+            }
+            // Hardware dual-gating requires en_i=1 && en_q=0 for 8-bit packed {Q8, I8}
+            if (_this->rx0_q) {
+                iio_channel_disable(_this->rx0_q);
+            }
+            iio_channel_enable(_this->rx0_i);
         }
-        iio_channel_enable(_this->rx0_i);
-        iio_channel_enable(_this->rx0_q);
+        else {
+            if (!_this->rx0_i || !_this->rx0_q) {
+                flog::error("Failed to acquire RX channels");
+                iio_context_destroy(_this->ctx);
+                _this->ctx = NULL;
+                _this->phy = NULL;
+                _this->dev = NULL;
+                _this->rxLO = NULL;
+                _this->rxChan = NULL;
+                return;
+            }
+            iio_channel_enable(_this->rx0_i);
+            iio_channel_enable(_this->rx0_q);
+        }
 
-        _this->ringSlots.assign(RING_SLOTS, std::vector<int16_t>(plan.samples * 2));
+        const size_t bytesPerSample = _this->active8Bit ? (2 * sizeof(int8_t)) : (2 * sizeof(int16_t));
+        _this->ringSlots.assign(RING_SLOTS, std::vector<uint8_t>(plan.samples * bytesPerSample));
         _this->ringSlotSamples.assign(RING_SLOTS, 0);
         _this->ringHead = 0;
         _this->ringTail = 0;
@@ -467,18 +685,22 @@ private:
             flog::error("Could not create RX buffer");
             _this->ringSlots.clear();
             _this->ringSlotSamples.clear();
-            iio_channel_disable(_this->rx0_i);
-            iio_channel_disable(_this->rx0_q);
+            if (_this->rx0_i) { iio_channel_disable(_this->rx0_i); }
+            if (_this->rx0_q) { iio_channel_disable(_this->rx0_q); }
             _this->rx0_i = NULL;
             _this->rx0_q = NULL;
             iio_context_destroy(_this->ctx);
             _this->ctx = NULL;
+            _this->phy = NULL;
+            _this->dev = NULL;
+            _this->rxLO = NULL;
+            _this->rxChan = NULL;
             return;
         }
 
         if (_this->activeBufSamples != plan.samples) {
             for (auto& slot : _this->ringSlots) {
-                slot.resize(_this->activeBufSamples * 2);
+                slot.resize(_this->activeBufSamples * bytesPerSample);
             }
         }
 
@@ -486,8 +708,11 @@ private:
         _this->running = true;
         _this->ioThread = std::thread(ioWorker, _this);
         _this->dspThread = std::thread(dspWorker, _this);
-        flog::info("PlutoSDRSourceModule '{0}': Start (buffer {1} samples x {2} kernel buffers)!",
-                   _this->name, static_cast<uint64_t>(_this->activeBufSamples), static_cast<uint32_t>(_this->activeKernelBuffers));
+        flog::info("PlutoSDRSourceModule '{0}': Start ({1}, buffer {2} samples x {3} kernel buffers)!",
+                   _this->name,
+                   _this->active8Bit ? "8-bit" : "16-bit",
+                   static_cast<uint64_t>(_this->activeBufSamples),
+                   static_cast<uint32_t>(_this->activeKernelBuffers));
     }
 
     static void stop(void* ctx) {
@@ -521,14 +746,17 @@ private:
             iio_channel_disable(_this->rx0_q);
             _this->rx0_q = NULL;
         }
-        if (_this->ctx != NULL) {
-            iio_context_destroy(_this->ctx);
-            _this->ctx = NULL;
+        {
+            std::lock_guard<std::mutex> lck(_this->ctrlMtx);
+            if (_this->ctx != NULL) {
+                iio_context_destroy(_this->ctx);
+                _this->ctx = NULL;
+            }
+            _this->phy = NULL;
+            _this->dev = NULL;
+            _this->rxLO = NULL;
+            _this->rxChan = NULL;
         }
-        _this->phy = NULL;
-        _this->dev = NULL;
-        _this->rxLO = NULL;
-        _this->rxChan = NULL;
         _this->ringSlots.clear();
         _this->ringSlotSamples.clear();
 
@@ -537,10 +765,10 @@ private:
 
     static void tune(double freq, void* ctx) {
         PlutoSDRSourceModule* _this = (PlutoSDRSourceModule*)ctx;
+        std::lock_guard<std::mutex> lck(_this->ctrlMtx);
         _this->freq = freq;
-        if (_this->running) {
-            // Tune device
-            iio_channel_attr_write_longlong(_this->rxLO, "frequency", round(freq));
+        if (_this->running && _this->rxLO) {
+            _this->applyFrequency(freq);
         }
         flog::info("PlutoSDRSourceModule '{0}': Tune: {1}!", _this->name, freq);
     }
@@ -590,6 +818,20 @@ private:
             core::setInputSampleRate(_this->samplerate);
         }
 
+        bool showIqMode = isOmniCoreDesc(_this->devDesc) || _this->devDesc == MANUAL_DEV_KEY ||
+                          _this->detectedOmniCore || _this->detectedIq8;
+        if (showIqMode) {
+            SmGui::LeftLabel("IQ Mode");
+            SmGui::FillWidth();
+            if (SmGui::Combo(CONCAT("##_pluto_iqmode_", _this->name), &_this->iqModeId, _this->iqModes.txt)) {
+                if (!_this->devDesc.empty()) {
+                    config.acquire();
+                    config.conf["devices"][_this->devDesc]["iqMode"] = _this->iqModes.key(_this->iqModeId);
+                    config.release(true);
+                }
+            }
+        }
+
         SmGui::LeftLabel("Buffer Size");
         SmGui::FillWidth();
         if (SmGui::Combo(CONCAT("##_pluto_buf_", _this->name), &_this->bsId, _this->bufferSizes.txt)) {
@@ -607,7 +849,8 @@ private:
         if (SmGui::Combo(CONCAT("##_pluto_bw_", _this->name), &_this->bwId, _this->bandwidths.txt)) {
             _this->bandwidth = _this->bandwidths.value(_this->bwId);
             if (_this->running) {
-                _this->setBandwidth(_this->bandwidth);
+                std::lock_guard<std::mutex> lck(_this->ctrlMtx);
+                if (_this->rxChan) { _this->setBandwidth(_this->bandwidth); }
             }
             if (!_this->devDesc.empty()) {
                 config.acquire();
@@ -621,7 +864,10 @@ private:
         SmGui::ForceSync();
         if (SmGui::Combo(CONCAT("##_pluto_gainmode_select_", _this->name), &_this->gmId, _this->gainModes.txt)) {
             if (_this->running) {
-                iio_channel_attr_write(_this->rxChan, "gain_control_mode", _this->gainModes.value(_this->gmId).c_str());
+                std::lock_guard<std::mutex> lck(_this->ctrlMtx);
+                if (_this->rxChan) {
+                    iio_channel_attr_write(_this->rxChan, "gain_control_mode", _this->gainModes.value(_this->gmId).c_str());
+                }
             }
             if (!_this->devDesc.empty()) {
                 config.acquire();
@@ -635,7 +881,12 @@ private:
         SmGui::FillWidth();
         if (SmGui::SliderFloatWithSteps(CONCAT("##_pluto_gain__", _this->name), &_this->gain, -1.0f, 73.0f, 1.0f, SmGui::FMT_STR_FLOAT_DB_NO_DECIMAL)) {
             if (_this->running) {
-                iio_channel_attr_write_double(_this->rxChan, "hardwaregain", _this->gain);
+                std::lock_guard<std::mutex> lck(_this->ctrlMtx);
+                if (_this->rxChan) {
+                    double clampedFreq = std::clamp(_this->freq, _this->loMinFreq, _this->loMaxFreq);
+                    float g = std::clamp<float>(_this->gain, -1.0f, maxRxGainForFreq(clampedFreq));
+                    iio_channel_attr_write_double(_this->rxChan, "hardwaregain", g);
+                }
             }
             if (!_this->devDesc.empty()) {
                 config.acquire();
@@ -646,18 +897,21 @@ private:
         if (_this->gmId) { SmGui::EndDisabled(); }
 
         if (_this->running) {
-            char buf[128];
+            char buf[160];
             double actualSr = _this->measuredSampleRate.load(std::memory_order_relaxed);
             uint64_t drops = _this->hostDrops.load(std::memory_order_relaxed);
+            const char* prec = _this->active8Bit ? "8-bit" : "16-bit";
             if (actualSr > 0.0) {
-                snprintf(buf, sizeof(buf), "Buffer: %s x %u | %.2f MSPS (drops: %llu)",
+                snprintf(buf, sizeof(buf), "%s | Buf: %s x %u | %.2f MSPS (drops: %llu)",
+                         prec,
                          formatBufferLabel(_this->activeBufSamples).c_str(),
                          _this->activeKernelBuffers,
                          actualSr / 1e6,
                          static_cast<unsigned long long>(drops));
             }
             else {
-                snprintf(buf, sizeof(buf), "Buffer: %s x %u (drops: %llu)",
+                snprintf(buf, sizeof(buf), "%s | Buf: %s x %u (drops: %llu)",
+                         prec,
                          formatBufferLabel(_this->activeBufSamples).c_str(),
                          _this->activeKernelBuffers,
                          static_cast<unsigned long long>(drops));
@@ -668,15 +922,23 @@ private:
             else {
                 SmGui::Text(buf);
             }
+            if (_this->loRangeDetected) {
+                snprintf(buf, sizeof(buf), "LO: %s", formatFreqRange(_this->loMinFreq, _this->loMaxFreq).c_str());
+                SmGui::Text(buf);
+            }
+        }
+        std::string err = _this->getLastError();
+        if (!err.empty()) {
+            SmGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), err.c_str());
         }
     }
 
     void setBandwidth(int bw) {
         if (bw > 0) {
-            iio_channel_attr_write_longlong(rxChan, "rf_bandwidth", bw);
+            iio_channel_attr_write_longlong(rxChan, "rf_bandwidth", std::min<int>(bw, MAX_RF_BANDWIDTH));
         }
         else {
-            iio_channel_attr_write_longlong(rxChan, "rf_bandwidth", std::min<int>(samplerate, 52000000));
+            iio_channel_attr_write_longlong(rxChan, "rf_bandwidth", std::min<int>(samplerate, MAX_RF_BANDWIDTH));
         }
     }
 
@@ -714,16 +976,17 @@ private:
 
     static void ioWorker(void* ctx) {
         PlutoSDRSourceModule* _this = (PlutoSDRSourceModule*)ctx;
+        const size_t bytesPerSample = _this->active8Bit ? 2u : 4u;
         auto rateWinStart = std::chrono::steady_clock::now();
         uint64_t rateSamples = 0;
         while (_this->running) {
             ssize_t nbytes = iio_buffer_refill(_this->rxbuf);
             if (!_this->running || nbytes <= 0) { break; }
 
-            const int16_t* buf = static_cast<const int16_t*>(iio_buffer_first(_this->rxbuf, _this->rx0_i));
+            const void* buf = iio_buffer_first(_this->rxbuf, _this->rx0_i);
             if (!buf) { break; }
 
-            size_t samples = std::min(_this->activeBufSamples, static_cast<size_t>(nbytes) / (2 * sizeof(int16_t)));
+            size_t samples = std::min(_this->activeBufSamples, static_cast<size_t>(nbytes) / bytesPerSample);
             if (!samples) { continue; }
 
             rateSamples += samples;
@@ -740,7 +1003,7 @@ private:
                 _this->hostDrops.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
-            std::memcpy(_this->ringSlots[_this->ringTail].data(), buf, samples * 2 * sizeof(int16_t));
+            std::memcpy(_this->ringSlots[_this->ringTail].data(), buf, samples * bytesPerSample);
             _this->ringSlotSamples[_this->ringTail] = samples;
             _this->ringTail = (_this->ringTail + 1) % RING_SLOTS;
             ++_this->ringCount;
@@ -755,7 +1018,8 @@ private:
 
     static void dspWorker(void* ctx) {
         PlutoSDRSourceModule* _this = (PlutoSDRSourceModule*)ctx;
-        std::vector<int16_t> localBuf(_this->activeBufSamples * 2);
+        const size_t bytesPerSample = _this->active8Bit ? 2u : 4u;
+        std::vector<uint8_t> localBuf(_this->activeBufSamples * bytesPerSample);
         const double refillMs = (_this->activeBufSamples * 1000.0) / std::max(1, _this->samplerate);
         size_t prebufSlots = 1;
         if (refillMs > 12.0) {
@@ -788,7 +1052,16 @@ private:
             size_t offset = 0;
             while (offset < samples && _this->running) {
                 int chunk = static_cast<int>(std::min<size_t>(samples - offset, MAX_SWAP_SAMPLES));
-                volk_16i_s32f_convert_32f((float*)_this->stream.writeBuf, localBuf.data() + offset * 2, 32768.0f, chunk * 2);
+                if (_this->active8Bit) {
+                    volk_8i_s32f_convert_32f((float*)_this->stream.writeBuf,
+                                              reinterpret_cast<const int8_t*>(localBuf.data()) + offset * 2,
+                                              128.0f, chunk * 2);
+                }
+                else {
+                    volk_16i_s32f_convert_32f((float*)_this->stream.writeBuf,
+                                               reinterpret_cast<const int16_t*>(localBuf.data()) + offset * 2,
+                                               32768.0f, chunk * 2);
+                }
                 if (!_this->stream.swap(chunk)) { return; }
                 offset += chunk;
             }
@@ -801,6 +1074,9 @@ private:
     SourceManager::SourceHandler handler;
     std::thread ioThread;
     std::thread dspThread;
+    std::mutex ctrlMtx;
+    std::mutex errMtx;
+    std::string lastError;
     iio_context* ctx = NULL;
     iio_device* phy = NULL;
     iio_device* dev = NULL;
@@ -813,7 +1089,7 @@ private:
 
     std::mutex ringMtx;
     std::condition_variable ringCV;
-    std::vector<std::vector<int16_t>> ringSlots;
+    std::vector<std::vector<uint8_t>> ringSlots;
     std::vector<size_t> ringSlotSamples;
     size_t ringHead = 0;
     size_t ringTail = 0;
@@ -821,6 +1097,12 @@ private:
     bool ringStop = false;
     size_t activeBufSamples = 0;
     unsigned int activeKernelBuffers = 0;
+    bool active8Bit = false;
+    bool detectedOmniCore = false;
+    bool detectedIq8 = false;
+    double loMinFreq = DEFAULT_LO_MIN;
+    double loMaxFreq = DEFAULT_LO_MAX;
+    bool loRangeDetected = false;
     std::atomic<uint64_t> hostDrops = 0;
     std::atomic<double> measuredSampleRate = 0.0;
 
@@ -828,7 +1110,7 @@ private:
     std::string uri = "";
     char manualUriBuf[256] = "192.168.2.1";
 
-    double freq;
+    double freq = 100e6;
     int samplerate = 4000000;
     int bandwidth = 0;
     int bufferSize = 0;
@@ -838,12 +1120,14 @@ private:
     int srId = 0;
     int bwId = 0;
     int bsId = 0;
+    int iqModeId = 0;
     int gmId = 0;
 
     OptionList<std::string, std::string> devices;
     OptionList<int, double> samplerates;
     OptionList<int, double> bandwidths;
     OptionList<int, int> bufferSizes;
+    OptionList<std::string, std::string> iqModes;
     OptionList<std::string, std::string> gainModes;
 };
 
